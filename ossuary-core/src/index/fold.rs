@@ -136,13 +136,12 @@ impl Index {
                 if open_read(&transaction)?.followed() != before {
                     return Ok(None);
                 }
-                let had = count_claims(&transaction)?;
                 transaction.execute(
                     "INSERT INTO segments (digest, seq) VALUES (?1, ?2)",
                     params![digest, seq],
                 )?;
                 let id = transaction.last_insert_rowid();
-                insert(&transaction, &mut self.ids, id, &claims, 0)?;
+                let new = insert(&transaction, &mut self.ids, id, &claims, 0)?;
                 // The bundles read so far went into this segment, or stay
                 // in the open one and are read again, which costs nothing
                 // but the reading.
@@ -153,7 +152,7 @@ impl Index {
                 )?;
                 transaction.commit()?;
                 folded.segments += 1;
-                folded.claims += count_claims(&self.connection)? - had;
+                folded.claims += new;
             }
             before = Some(digest);
         }
@@ -244,19 +243,23 @@ impl Index {
 }
 
 /// Claims of one segment into the tables, in their order, the first of
-/// them at position `first`, each as [`replay`] describes.
+/// them at position `first`, each as [`replay`] describes. Returns how
+/// many of them were new to the table.
 pub(super) fn insert(
     transaction: &rusqlite::Transaction<'_>,
     ids: &mut Ids,
     segment: i64,
     claims: &[Claim],
     first: usize,
-) -> Result<()> {
+) -> Result<usize> {
+    let mut new = 0;
     for (position, claim) in (first..).zip(claims) {
         let position = i64::try_from(position).expect("fewer claims than i64 can count");
-        replay(transaction, ids, claim, segment, position)?;
+        if replay(transaction, ids, claim, segment, position)? {
+            new += 1;
+        }
     }
-    Ok(())
+    Ok(new)
 }
 
 /// The row of `open_read`: the segment the open segment followed when
@@ -304,12 +307,6 @@ pub(super) fn read_bundles(connection: &Connection) -> Result<HashSet<String>> {
     Ok(read)
 }
 
-/// How many claims the index holds.
-pub(super) fn count_claims(connection: &Connection) -> Result<usize> {
-    let count: i64 = connection.query_row("SELECT COUNT(*) FROM claims", [], |row| row.get(0))?;
-    Ok(usize::try_from(count).expect("a count is not negative"))
-}
-
 /// The place in log order of a segment the index holds, by its digest.
 pub(super) fn known(connection: &Connection, digest: &str) -> Result<Option<i64>> {
     let seq = connection
@@ -347,13 +344,15 @@ pub(super) fn holds_claims(connection: &Connection) -> Result<bool> {
 /// whichever of the two the fold met first: a retraction marks the
 /// claims it names, and an assertion arriving after its retraction is
 /// marked on arrival.
+///
+/// Returns whether the claim was new to the table.
 pub(super) fn replay(
     transaction: &rusqlite::Transaction<'_>,
     ids: &mut Ids,
     claim: &Claim,
     segment: i64,
     position: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let cid = claim
         .id()
         .expect("a claim out of the log carries its id")
@@ -403,8 +402,11 @@ pub(super) fn replay(
         segment,
         position,
     ])?;
-    if known.is_some() || !claim.is_retraction() {
-        return Ok(());
+    if known.is_some() {
+        return Ok(false);
+    }
+    if !claim.is_retraction() {
+        return Ok(true);
     }
     let id = transaction.last_insert_rowid();
     let mut name =
@@ -417,5 +419,5 @@ pub(super) fn replay(
         name.execute(params![target.as_str(), id])?;
         mark.execute(params![target.as_str(), subject, attribute])?;
     }
-    Ok(())
+    Ok(true)
 }
