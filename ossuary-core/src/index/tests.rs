@@ -289,6 +289,71 @@ fn a_fold_reads_only_the_segments_sealed_since() {
 }
 
 #[test]
+fn a_fold_announces_the_segments_it_reads_and_why() {
+    let dir = TempDir::new().unwrap();
+    let log = log_in(&dir);
+    let mut index = index_in(&dir);
+    log.append(&tag("one", "2026-09-01T00:00:00Z")).unwrap();
+    log.seal().unwrap().unwrap();
+    log.append(&tag("two", "2026-09-02T00:00:00Z")).unwrap();
+    log.seal().unwrap().unwrap();
+    let fold = |index: &mut Index, log: &Log| {
+        let mut steps = Vec::new();
+        index.fold_with(log, &mut |step| steps.push(step)).unwrap();
+        steps
+    };
+
+    assert_eq!(
+        fold(&mut index, &log),
+        [
+            Folding::Start {
+                segments: 2,
+                reason: FoldReason::Empty
+            },
+            Folding::Segment { done: 1, of: 2 },
+            Folding::Segment { done: 2, of: 2 },
+        ],
+        "a new index reads every segment"
+    );
+    assert_eq!(
+        fold(&mut index, &log),
+        [],
+        "nothing new, nothing to announce"
+    );
+
+    log.append(&tag("three", "2026-09-03T00:00:00Z")).unwrap();
+    log.seal().unwrap().unwrap();
+    assert_eq!(
+        fold(&mut index, &log),
+        [
+            Folding::Start {
+                segments: 1,
+                reason: FoldReason::Sealed
+            },
+            Folding::Segment { done: 1, of: 1 },
+        ]
+    );
+
+    let other_dir = TempDir::new().unwrap();
+    let other = log_in(&other_dir);
+    other
+        .append(&tag("theirs", "2026-09-01T00:00:00Z"))
+        .unwrap();
+    other.seal().unwrap().unwrap();
+    assert_eq!(
+        fold(&mut index, &other),
+        [
+            Folding::Start {
+                segments: 1,
+                reason: FoldReason::Mismatch
+            },
+            Folding::Segment { done: 1, of: 1 },
+        ],
+        "an index of another chain is read anew, and the reason told"
+    );
+}
+
+#[test]
 fn an_index_folded_from_another_chain_is_folded_anew() {
     let one_dir = TempDir::new().unwrap();
     let one = log_in(&one_dir);

@@ -388,7 +388,7 @@ fn with_the_cache_elsewhere_a_command_that_reads_writes_nothing_into_the_archive
     assert_eq!(tree_of(&archive), before, "nothing was made in the archive");
     assert!(cache.join("index.sqlite").is_file());
     assert!(
-        String::from_utf8_lossy(&first.stderr).contains("index updated: 1 new log segment(s)"),
+        String::from_utf8_lossy(&first.stderr).contains("building the index from 1 log segment(s)"),
         "the first command builds the index: {first:?}"
     );
     assert!(

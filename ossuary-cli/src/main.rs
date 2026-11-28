@@ -1424,22 +1424,28 @@ fn retract(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Fold the log in and, unless quiet, say when that was real work.
+/// Fold the log in and, unless quiet, announce reading sealed segments
+/// before it starts.
 pub(crate) fn catch_up(index: &mut Index, archive: &Archive, quiet: bool) -> Result<()> {
-    let folded = index.fold(archive.log())?;
-    if quiet {
+    let folded = index.fold_with(archive.log(), &mut |step| {
+        if let Some(line) = output::indexing(step)
+            && !quiet
+        {
+            errln!("{line}");
+        }
+    })?;
+    if quiet || !folded.rebuilt || folded.segments > 0 {
         return Ok(());
     }
-    if folded.rebuilt && folded.segments == 0 && archive.cache_is_outside() {
+    // Rebuilt from the open segment alone, which was not announced.
+    if archive.cache_is_outside() {
         // This happens on every command until a segment is sealed, so
         // the line says why and how it ends.
         errln!(
             "index rebuilt; a cache outside the archive is only used once the archive has a sealed segment; `ossuary seal` makes one"
         );
-    } else if folded.rebuilt {
-        errln!("index rebuilt: {} log segment(s)", folded.segments);
-    } else if folded.segments > 0 {
-        errln!("index updated: {} new log segment(s)", folded.segments);
+    } else {
+        errln!("index rebuilt: 0 log segment(s)");
     }
     Ok(())
 }

@@ -99,6 +99,31 @@ pub struct Folded {
     pub rebuilt: bool,
 }
 
+/// A step of [`Index::fold_with`], reported before the fold reads sealed
+/// segments and after each of them. A segment costs time in proportion
+/// to its claims; with the index on a network share a large one takes
+/// minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folding {
+    /// `segments` sealed segments are about to be read, for `reason`.
+    Start { segments: usize, reason: FoldReason },
+    /// `done` of the `of` segments announced are in the index.
+    Segment { done: usize, of: usize },
+}
+
+/// Why a fold reads the sealed segments it announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldReason {
+    /// The index holds no claims: a new file, or one of an older schema
+    /// that was emptied when it was opened. Every segment is read.
+    Empty,
+    /// The index did not match the log and was emptied. Every segment
+    /// is read.
+    Mismatch,
+    /// The segments were sealed after the index last read the log.
+    Sealed,
+}
+
 /// One standing claim: an assertion that no retraction names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {

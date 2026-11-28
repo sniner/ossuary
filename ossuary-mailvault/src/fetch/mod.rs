@@ -66,8 +66,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::Result;
 use ossuary_core::{
-    Archive, Attribute, Claim, ClaimId, Index, Recorder, Scope, Sighting, Source, Subject,
-    Timestamp, Value, admit, sighting_claims,
+    Archive, Attribute, Claim, ClaimId, FoldReason, Folded, Folding, Index, Recorder, Scope,
+    Sighting, Source, Subject, Timestamp, Value, admit, sighting_claims,
 };
 use serde_json::json;
 
@@ -209,23 +209,58 @@ fn opening(account: &Account, fetched: usize) -> String {
     }
 }
 
-/// The index in `cache/`, caught up to the log — and, when that was
-/// real work, said so.
+/// The index in `cache/`, caught up to the log.
 fn caught_up(archive: &Archive, say: Say) -> Result<Index> {
     let mut index = archive.index()?;
-    let folded = index.fold(archive.log())?;
-    if folded.rebuilt {
-        say.line(format_args!(
-            "index rebuilt: {}",
-            counted(folded.segments, "log segment", "log segments")
-        ));
-    } else if folded.segments > 0 {
-        say.line(format_args!(
-            "index updated: {}",
-            counted(folded.segments, "new log segment", "new log segments")
-        ));
+    let folded = fold(&mut index, archive, say)?;
+    if folded.rebuilt && folded.segments == 0 {
+        // Rebuilt from the open segment alone, which was not announced.
+        say.line("index rebuilt: 0 log segments");
     }
     Ok(index)
+}
+
+/// Fold the log into `index`. Reading sealed segments is announced
+/// before it starts and counted on the terminal while it runs: on a
+/// large archive it takes minutes, with the cache on a network share
+/// hours.
+fn fold(index: &mut Index, archive: &Archive, say: Say) -> Result<Folded> {
+    let mut progress = say.progress();
+    let mut doing = "updating the index";
+    let folded = index.fold_with(archive.log(), &mut |step| match step {
+        Folding::Start { segments, reason } => {
+            progress.finish();
+            let count = counted(segments, "log segment", "log segments");
+            match reason {
+                FoldReason::Empty => {
+                    doing = "building the index";
+                    say.line(format_args!("building the index from {count}"));
+                }
+                FoldReason::Mismatch => {
+                    doing = "building the index";
+                    say.line(format_args!(
+                        "the index does not match the log; building it anew from {count}"
+                    ));
+                }
+                FoldReason::Sealed => {
+                    doing = "updating the index";
+                    say.line(format_args!(
+                        "updating the index with {}",
+                        counted(segments, "new log segment", "new log segments")
+                    ));
+                }
+            }
+        }
+        Folding::Segment { done, of } => progress.update(
+            done,
+            &format!(
+                "{doing}: {done} of {}",
+                counted(of, "log segment", "log segments")
+            ),
+        ),
+    })?;
+    progress.finish();
+    Ok(folded)
 }
 
 /// One fetch in progress: what it works on, and how it speaks.
@@ -297,7 +332,7 @@ impl Standing {
     fn refresh(&mut self, archive: &Archive, say: Say) -> Result<()> {
         match self.index.as_mut() {
             Some(index) => {
-                index.fold(archive.log())?;
+                fold(index, archive, say)?;
             }
             None => self.index = Some(caught_up(archive, say)?),
         }

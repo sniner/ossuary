@@ -5,7 +5,7 @@ use std::fmt::{Display, Write as _};
 use std::io::ErrorKind;
 
 use anyhow::Result;
-use ossuary_core::{Attribute, Claim, Episode, Source, Value};
+use ossuary_core::{Attribute, Claim, Episode, FoldReason, Folding, Source, Value};
 
 /// `println!` for answers: writes the line with [`say`] and returns
 /// what `say` returns.
@@ -23,6 +23,23 @@ macro_rules! errln {
     };
 }
 pub(crate) use errln;
+
+/// The line announcing that the index reads sealed segments, written
+/// before it starts: on a large archive that takes minutes, with the
+/// cache on a network share hours. `None` for the report after each
+/// segment, which is not shown.
+pub(crate) fn indexing(step: Folding) -> Option<String> {
+    let Folding::Start { segments, reason } = step else {
+        return None;
+    };
+    Some(match reason {
+        FoldReason::Empty => format!("building the index from {segments} log segment(s)"),
+        FoldReason::Mismatch => format!(
+            "the index does not match the log; building it anew from {segments} log segment(s)"
+        ),
+        FoldReason::Sealed => format!("updating the index with {segments} new log segment(s)"),
+    })
+}
 
 /// Write one answer line. `Ok(false)` means the reader closed the
 /// pipe: it has what it wanted, so the caller may stop writing, and the

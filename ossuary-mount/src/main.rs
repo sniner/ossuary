@@ -26,7 +26,9 @@ use std::process::ExitCode;
 use anyhow::{Context as _, Result, anyhow};
 use clap::Parser;
 use ossuary_core::vocabulary::{FILE_MODIFIED, FILE_PATH, FILE_SIZE};
-use ossuary_core::{Archive, ClaimId, Error, Index, Standing, Timestamp, Value};
+use ossuary_core::{
+    Archive, ClaimId, Error, FoldReason, Folding, Index, Standing, Timestamp, Value,
+};
 
 mod forest;
 mod record;
@@ -209,21 +211,38 @@ fn open(root: &Path, cache: Option<&Path>) -> Result<Archive> {
     })
 }
 
-/// The archive's index, caught up with its log.
+/// The archive's index, caught up with its log. Reading sealed segments
+/// is announced before it starts: on a large archive it takes minutes,
+/// with the cache on a network share hours.
 fn caught_up(archive: &Archive, quiet: bool) -> Result<Index> {
     let mut index = archive.index()?;
-    let folded = index.fold(archive.log())?;
-    if quiet {
+    let folded = index.fold_with(archive.log(), &mut |step| {
+        let Folding::Start { segments, reason } = step else {
+            return;
+        };
+        if quiet {
+            return;
+        }
+        match reason {
+            FoldReason::Empty => eprintln!("building the index from {segments} log segment(s)"),
+            FoldReason::Mismatch => eprintln!(
+                "the index does not match the log; building it anew from {segments} log segment(s)"
+            ),
+            FoldReason::Sealed => {
+                eprintln!("updating the index with {segments} new log segment(s)");
+            }
+        }
+    })?;
+    if quiet || !folded.rebuilt || folded.segments > 0 {
         return Ok(index);
     }
-    if folded.rebuilt && folded.segments == 0 && archive.cache_is_outside() {
+    // Rebuilt from the open segment alone, which was not announced.
+    if archive.cache_is_outside() {
         eprintln!(
             "index rebuilt; a cache outside the archive is only used once the archive has a sealed segment; `ossuary seal` makes one"
         );
-    } else if folded.rebuilt {
-        eprintln!("index rebuilt: {} log segment(s)", folded.segments);
-    } else if folded.segments > 0 {
-        eprintln!("index updated: {} new log segment(s)", folded.segments);
+    } else {
+        eprintln!("index rebuilt: 0 log segment(s)");
     }
     Ok(index)
 }

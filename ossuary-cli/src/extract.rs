@@ -155,13 +155,11 @@ fn render(event: &Event<'_>, quiet: bool, dry_run: bool) -> Result<()> {
             }
             outln!("{block}")?;
         }
-        Event::CaughtUp { segments, rebuilt } => {
-            if !quiet {
-                if *rebuilt {
-                    errln!("index rebuilt: {segments} log segment(s)");
-                } else {
-                    errln!("index updated: {segments} new log segment(s)");
-                }
+        Event::Indexing(step) => {
+            if let Some(line) = crate::output::indexing(*step)
+                && !quiet
+            {
+                errln!("{line}");
             }
         }
         Event::Skipped { trouble, .. } => errln!("skipped: {}", trouble.spelled()),

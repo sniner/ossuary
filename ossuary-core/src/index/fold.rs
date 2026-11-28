@@ -8,7 +8,7 @@ use immure::Digest;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use super::schema::HEAD;
-use super::{Folded, Ids, Index};
+use super::{FoldReason, Folded, Folding, Ids, Index};
 use crate::claim::{Claim, Value};
 use crate::error::{Error, Result};
 use crate::log::{Log, Open, sort_as_sealed};
@@ -31,7 +31,20 @@ impl Index {
     /// index still does not match the log after it was folded anew, and
     /// everything reading the log can answer.
     pub fn fold(&mut self, log: &Log) -> Result<Folded> {
-        let folded = self.fold_in(log);
+        self.fold_with(log, &mut |_| {})
+    }
+
+    /// [`fold`](Index::fold), reporting to `report` before sealed
+    /// segments are read and after each of them. Nothing is reported
+    /// when no sealed segment is new. A fold that finds the index does
+    /// not match the log while it reads may report a second
+    /// [`Folding::Start`], for the whole log.
+    ///
+    /// # Errors
+    ///
+    /// As [`fold`](Index::fold).
+    pub fn fold_with(&mut self, log: &Log, report: &mut dyn FnMut(Folding)) -> Result<Folded> {
+        let folded = self.fold_in(log, report);
         if folded.is_err() {
             // A transaction rolled back may have taken names with it
             // that the cache still knows ids for.
@@ -40,13 +53,13 @@ impl Index {
         folded
     }
 
-    fn fold_in(&mut self, log: &Log) -> Result<Folded> {
-        if let Some(folded) = self.follow(log)? {
+    fn fold_in(&mut self, log: &Log, report: &mut dyn FnMut(Folding)) -> Result<Folded> {
+        if let Some(folded) = self.follow(log, false, report)? {
             self.proved = true;
             return Ok(folded);
         }
         self.empty()?;
-        match self.follow(log)? {
+        match self.follow(log, true, report)? {
             Some(folded) => {
                 self.proved = true;
                 Ok(Folded {
@@ -59,7 +72,8 @@ impl Index {
     }
 
     /// Fold in what the log holds beyond the index. `None` when the index
-    /// does not match the log and has to be emptied first.
+    /// does not match the log and has to be emptied first. `emptied` says
+    /// that this already happened, for the reason reported.
     ///
     /// Every step that writes runs in a transaction that takes the write
     /// lock before it reads `open_read`: a mount and a CLI call can fold
@@ -67,7 +81,12 @@ impl Index {
     /// same claims twice. A claim is known by its id, so a bundle read
     /// twice, or a segment that holds what was read from bundles, costs
     /// nothing but the reading.
-    fn follow(&mut self, log: &Log) -> Result<Option<Folded>> {
+    fn follow(
+        &mut self,
+        log: &Log,
+        emptied: bool,
+        report: &mut dyn FnMut(Folding),
+    ) -> Result<Option<Folded>> {
         let read = open_read(&self.connection)?;
         let Some(open) = log.open()? else {
             // No open segment, so nothing sealed either.
@@ -122,9 +141,23 @@ impl Index {
             },
         }..;
 
+        if !fresh.is_empty() {
+            let reason = if emptied {
+                FoldReason::Mismatch
+            } else if holds_claims(&self.connection)? {
+                FoldReason::Sealed
+            } else {
+                FoldReason::Empty
+            };
+            report(Folding::Start {
+                segments: fresh.len(),
+                reason,
+            });
+        }
+
         let mut folded = Folded::default();
         let mut before = followed;
-        for (seq, segment) in places.zip(fresh.iter().rev()) {
+        for (done, (seq, segment)) in (1..).zip(places.zip(fresh.iter().rev())) {
             let digest = segment.digest().to_string();
             let claims = log.read(segment.digest())?;
             let transaction = self
@@ -155,6 +188,10 @@ impl Index {
                 folded.claims += new;
             }
             before = Some(digest);
+            report(Folding::Segment {
+                done,
+                of: fresh.len(),
+            });
         }
 
         // A segment folded above emptied the list of bundles read.

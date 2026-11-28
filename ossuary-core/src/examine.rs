@@ -37,7 +37,7 @@ use crate::claim::{Attribute, Run, Source, Subject, Value};
 use crate::error::{Error, Result};
 use crate::extract::{Examined, record_examination};
 use crate::extractor::{Failure, Harvest, Identity, exchange, identify, well_formed};
-use crate::index::{Index, Scope};
+use crate::index::{Folding, Index, Scope};
 use crate::recorder::Recorder;
 use crate::vocabulary::{FILE_NAME, known_attribute};
 
@@ -45,15 +45,9 @@ use crate::vocabulary::{FILE_NAME, known_attribute};
 /// observer decides what becomes of it; the variants only say what is.
 #[derive(Debug)]
 pub enum Event<'a> {
-    /// The index caught up on sealed segments it had not seen, or was
-    /// built anew.
-    CaughtUp {
-        /// How many segments the fold brought in.
-        segments: usize,
-        /// Whether the index did not match the log and was built anew
-        /// from all of it.
-        rebuilt: bool,
-    },
+    /// The index reads sealed segments it has not read yet: announced
+    /// before it starts, then after each segment.
+    Indexing(Folding),
     /// A listed entry did not identify; the rest of the list still runs.
     Skipped {
         /// The entry as the archive's list spelled it.
@@ -353,15 +347,11 @@ fn settle(invocation: &mut Invocation, index: &mut Index, runs: &[Contract]) -> 
 /// real archive proves the need.
 const MAX_ROUNDS: usize = 32;
 
-/// Fold the log in and, when that was real work, say so.
+/// Fold the log in, with the segments it reads reported to `observer`.
 fn catch_up(index: &mut Index, archive: &Archive, observer: &mut dyn Observer) -> Result<()> {
-    let folded = index.fold(archive.log())?;
-    if folded.segments > 0 || folded.rebuilt {
-        observer.event(Event::CaughtUp {
-            segments: folded.segments,
-            rebuilt: folded.rebuilt,
-        });
-    }
+    index.fold_with(archive.log(), &mut |step| {
+        observer.event(Event::Indexing(step));
+    })?;
     Ok(())
 }
 
@@ -925,15 +915,12 @@ mod tests {
     fn a_closure_serves_as_an_observer() {
         let mut seen = Vec::new();
         let mut observer = |event: Event<'_>| {
-            if let Event::CaughtUp { segments, .. } = event {
-                seen.push(segments);
+            if let Event::Indexing(Folding::Segment { done, .. }) = event {
+                seen.push(done);
             }
         };
         let observer: &mut dyn Observer = &mut observer;
-        observer.event(Event::CaughtUp {
-            segments: 3,
-            rebuilt: false,
-        });
+        observer.event(Event::Indexing(Folding::Segment { done: 3, of: 4 }));
         assert_eq!(seen, [3]);
     }
 }
