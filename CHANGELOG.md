@@ -11,9 +11,10 @@ is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segments to read and why: `building the index from 334 log segments`, `the index does not match
   the log; building it anew from ...`, `updating the index with 2 new log segments`. On a large
   archive with the cache on a network share, building the index takes hours, and the command
-  showed nothing until it was done. On a terminal, `ossuary-mailvault fetch` also counts the
-  segments read so far. The lines `index rebuilt: N log segment(s)` and
-  `index updated: N new log segment(s)` after the work are gone
+  showed nothing until it was done. `ossuary-mailvault fetch` also counts the segments read so
+  far: on a terminal in one line, in a log with a line for every tenth segment. The lines
+  `index rebuilt: N log segment(s)` and `index updated: N new log segment(s)` after the work are
+  gone
 
 ## [0.27.3] - 2026-11-21
 

@@ -1427,17 +1427,17 @@ fn retract(
 /// Fold the log in and, unless quiet, announce reading sealed segments
 /// before it starts.
 pub(crate) fn catch_up(index: &mut Index, archive: &Archive, quiet: bool) -> Result<()> {
+    let mut announced = false;
     let folded = index.fold_with(archive.log(), &mut |step| {
-        if let Some(line) = output::indexing(step)
-            && !quiet
-        {
+        if !quiet && let Some(line) = step.note() {
             errln!("{line}");
+            announced = true;
         }
     })?;
-    if quiet || !folded.rebuilt || folded.segments > 0 {
+    if quiet || announced || !folded.rebuilt {
         return Ok(());
     }
-    // Rebuilt from the open segment alone, which was not announced.
+    // Rebuilt from the open segment alone, which is not announced.
     if archive.cache_is_outside() {
         // This happens on every command until a segment is sealed, so
         // the line says why and how it ends.
@@ -1445,7 +1445,7 @@ pub(crate) fn catch_up(index: &mut Index, archive: &Archive, quiet: bool) -> Res
             "index rebuilt; a cache outside the archive is only used once the archive has a sealed segment; `ossuary seal` makes one"
         );
     } else {
-        errln!("index rebuilt: 0 log segment(s)");
+        errln!("index rebuilt");
     }
     Ok(())
 }

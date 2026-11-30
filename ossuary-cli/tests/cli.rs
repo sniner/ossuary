@@ -388,12 +388,40 @@ fn with_the_cache_elsewhere_a_command_that_reads_writes_nothing_into_the_archive
     assert_eq!(tree_of(&archive), before, "nothing was made in the archive");
     assert!(cache.join("index.sqlite").is_file());
     assert!(
-        String::from_utf8_lossy(&first.stderr).contains("building the index from 1 log segment(s)"),
+        String::from_utf8_lossy(&first.stderr).contains("building the index from 1 log segment"),
         "the first command builds the index: {first:?}"
     );
     assert!(
         !String::from_utf8_lossy(&second.stderr).contains("index"),
         "and the next command uses it: {second:?}"
+    );
+}
+
+#[test]
+fn a_command_announces_the_segment_sealed_since_the_index_was_read() {
+    let (dir, archive) = archive_with_a_file();
+    assert!(run(ossuary(&archive).arg("seal")).status.success());
+    let find = || run(ossuary(&archive).args(["find", "file:name=.."]));
+    assert!(find().status.success());
+    let files = dir.path().join("files");
+    std::fs::write(files.join("letter.txt"), b"a letter").unwrap();
+    // Quiet, so that a line of these two commands is not taken for the
+    // one of `find`.
+    for command in [vec!["ingest", files.to_str().unwrap()], vec!["seal"]] {
+        assert!(
+            run(ossuary(&archive).arg("--quiet").args(command))
+                .status
+                .success()
+        );
+    }
+
+    let found = find();
+
+    assert!(found.status.success(), "{found:?}");
+    assert!(
+        String::from_utf8_lossy(&found.stderr)
+            .contains("updating the index with 1 new log segment\n"),
+        "{found:?}"
     );
 }
 

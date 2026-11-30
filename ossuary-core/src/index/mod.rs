@@ -111,6 +111,29 @@ pub enum Folding {
     Segment { done: usize, of: usize },
 }
 
+impl Folding {
+    /// The line a program prints for a [`Start`](Folding::Start), before
+    /// the segments are read. `None` for a segment read.
+    #[must_use]
+    pub fn note(self) -> Option<String> {
+        let Folding::Start { segments, reason } = self else {
+            return None;
+        };
+        let plural = if segments == 1 { "" } else { "s" };
+        Some(match reason {
+            FoldReason::Empty => {
+                format!("building the index from {segments} log segment{plural}")
+            }
+            FoldReason::Mismatch => format!(
+                "the index does not match the log; building it anew from {segments} log segment{plural}"
+            ),
+            FoldReason::Sealed => {
+                format!("updating the index with {segments} new log segment{plural}")
+            }
+        })
+    }
+}
+
 /// Why a fold reads the sealed segments it announces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldReason {

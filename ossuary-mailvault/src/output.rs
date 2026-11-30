@@ -46,14 +46,15 @@ impl Say {
     }
 
     /// A progress line for long work: on a terminal it overwrites
-    /// itself, into a log it speaks once per `SPARSE` steps — a
-    /// redirected run stays readable, an attended one visibly moves.
+    /// itself, a log gets a line once per `SPARSE` steps unless
+    /// [`every`](Progress::every) says otherwise.
     pub fn progress(self) -> Progress {
         use std::io::IsTerminal;
         Progress {
             active: !self.quiet,
             tty: std::io::stderr().is_terminal(),
             dirty: false,
+            sparse: SPARSE,
         }
     }
 }
@@ -62,11 +63,21 @@ pub struct Progress {
     active: bool,
     tty: bool,
     dirty: bool,
+    /// How many steps a log gets one line for.
+    sparse: usize,
 }
 
+/// Sized for messages, which take a fraction of a second each.
 const SPARSE: usize = 500;
 
 impl Progress {
+    /// A line in a log once per `steps` steps, for steps that take
+    /// longer than a message does.
+    pub fn every(mut self, steps: usize) -> Self {
+        self.sparse = steps;
+        self
+    }
+
     pub fn update(&mut self, done: usize, text: &str) {
         if !self.active {
             return;
@@ -76,7 +87,7 @@ impl Progress {
             draw(text);
             *shown = Some(text.to_owned());
             self.dirty = true;
-        } else if done.is_multiple_of(SPARSE) {
+        } else if done.is_multiple_of(self.sparse) {
             eprintln!("{text}");
         }
     }

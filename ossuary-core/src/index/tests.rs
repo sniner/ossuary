@@ -354,6 +354,32 @@ fn a_fold_announces_the_segments_it_reads_and_why() {
 }
 
 #[test]
+fn the_start_of_a_fold_has_a_line_for_each_reason() {
+    let start = |segments, reason| Folding::Start { segments, reason }.note();
+    assert_eq!(
+        start(1, FoldReason::Empty).as_deref(),
+        Some("building the index from 1 log segment")
+    );
+    assert_eq!(
+        start(334, FoldReason::Empty).as_deref(),
+        Some("building the index from 334 log segments")
+    );
+    assert_eq!(
+        start(334, FoldReason::Mismatch).as_deref(),
+        Some("the index does not match the log; building it anew from 334 log segments")
+    );
+    assert_eq!(
+        start(1, FoldReason::Sealed).as_deref(),
+        Some("updating the index with 1 new log segment")
+    );
+    assert_eq!(
+        start(2, FoldReason::Sealed).as_deref(),
+        Some("updating the index with 2 new log segments")
+    );
+    assert_eq!(Folding::Segment { done: 1, of: 2 }.note(), None);
+}
+
+#[test]
 fn an_index_folded_from_another_chain_is_folded_anew() {
     let one_dir = TempDir::new().unwrap();
     let one = log_in(&one_dir);

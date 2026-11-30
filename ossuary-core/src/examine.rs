@@ -923,4 +923,46 @@ mod tests {
         observer.event(Event::Indexing(Folding::Segment { done: 3, of: 4 }));
         assert_eq!(seen, [3]);
     }
+
+    #[test]
+    fn the_observer_is_told_the_steps_of_a_fold() {
+        use crate::claim::{Claim, Timestamp};
+        use crate::index::FoldReason;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let archive =
+            Archive::create(dir.path().join("archive"), immure::Algorithm::Sha256).unwrap();
+        let claim = Claim::assert(
+            Subject::parse("9f2ac41e9f2ac41e9f2ac41e9f2ac41e9f2ac41e9f2ac41e9f2ac41e9f2ac41e")
+                .unwrap(),
+            Attribute::parse("user:tag").unwrap(),
+            serde_json::json!("holiday"),
+            Timestamp::parse("2026-09-01T00:00:00Z").unwrap(),
+            Source::parse("user").unwrap(),
+            Run::parse("315e360b-020e-48be-8f2d-f2002a2ea9b4").unwrap(),
+        )
+        .unwrap();
+        archive.log().append(&claim).unwrap();
+        archive.log().seal().unwrap().unwrap();
+        let mut index = archive.index().unwrap();
+        let mut steps = Vec::new();
+        let mut observer = |event: Event<'_>| {
+            if let Event::Indexing(step) = event {
+                steps.push(step);
+            }
+        };
+
+        catch_up(&mut index, &archive, &mut observer).unwrap();
+
+        assert_eq!(
+            steps,
+            [
+                Folding::Start {
+                    segments: 1,
+                    reason: FoldReason::Empty
+                },
+                Folding::Segment { done: 1, of: 1 },
+            ]
+        );
+    }
 }

@@ -212,54 +212,44 @@ fn opening(account: &Account, fetched: usize) -> String {
 /// The index in `cache/`, caught up to the log.
 fn caught_up(archive: &Archive, say: Say) -> Result<Index> {
     let mut index = archive.index()?;
-    let folded = fold(&mut index, archive, say)?;
-    if folded.rebuilt && folded.segments == 0 {
-        // Rebuilt from the open segment alone, which was not announced.
-        say.line("index rebuilt: 0 log segments");
-    }
+    fold(&mut index, archive, say)?;
     Ok(index)
 }
 
+/// A segment of a large archive takes minutes to read with the cache on
+/// a network share, so a log gets a line for every tenth of them.
+const SEGMENTS_PER_LINE: usize = 10;
+
 /// Fold the log into `index`. Reading sealed segments is announced
-/// before it starts and counted on the terminal while it runs: on a
-/// large archive it takes minutes, with the cache on a network share
-/// hours.
+/// before it starts and counted while it runs: on a large archive it
+/// takes minutes, with the cache on a network share hours.
 fn fold(index: &mut Index, archive: &Archive, say: Say) -> Result<Folded> {
-    let mut progress = say.progress();
-    let mut doing = "updating the index";
+    let mut progress = say.progress().every(SEGMENTS_PER_LINE);
+    let mut doing = None;
     let folded = index.fold_with(archive.log(), &mut |step| match step {
-        Folding::Start { segments, reason } => {
+        Folding::Start { reason, .. } => {
             progress.finish();
-            let count = counted(segments, "log segment", "log segments");
-            match reason {
-                FoldReason::Empty => {
-                    doing = "building the index";
-                    say.line(format_args!("building the index from {count}"));
-                }
-                FoldReason::Mismatch => {
-                    doing = "building the index";
-                    say.line(format_args!(
-                        "the index does not match the log; building it anew from {count}"
-                    ));
-                }
-                FoldReason::Sealed => {
-                    doing = "updating the index";
-                    say.line(format_args!(
-                        "updating the index with {}",
-                        counted(segments, "new log segment", "new log segments")
-                    ));
-                }
+            if let Some(line) = step.note() {
+                say.line(line);
+            }
+            doing = Some(match reason {
+                FoldReason::Empty | FoldReason::Mismatch => "building the index",
+                FoldReason::Sealed => "updating the index",
+            });
+        }
+        // The announcement said all there is to say about one segment.
+        Folding::Segment { done, of } if of > 1 => {
+            if let Some(doing) = doing {
+                progress.update(done, &format!("{doing}: {done} of {of} log segments"));
             }
         }
-        Folding::Segment { done, of } => progress.update(
-            done,
-            &format!(
-                "{doing}: {done} of {}",
-                counted(of, "log segment", "log segments")
-            ),
-        ),
+        Folding::Segment { .. } => {}
     })?;
     progress.finish();
+    if folded.rebuilt && doing.is_none() {
+        // Rebuilt from the open segment alone, which is not announced.
+        say.line("index rebuilt");
+    }
     Ok(folded)
 }
 

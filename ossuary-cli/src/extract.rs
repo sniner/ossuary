@@ -156,9 +156,7 @@ fn render(event: &Event<'_>, quiet: bool, dry_run: bool) -> Result<()> {
             outln!("{block}")?;
         }
         Event::Indexing(step) => {
-            if let Some(line) = crate::output::indexing(*step)
-                && !quiet
-            {
+            if !quiet && let Some(line) = step.note() {
                 errln!("{line}");
             }
         }
