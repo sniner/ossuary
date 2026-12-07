@@ -17,6 +17,15 @@
 //! hand the token over. Throttling and gateway hiccups are what Graph
 //! does under load, and are retried with a growing pause; a token that
 //! expired mid-run is fetched anew once.
+//!
+//! An account with `user = "*"` reads every mailbox of the tenant. The
+//! users come from `/users`, which needs `User.ReadBasic.All`, and each
+//! is asked for by its id: the address a user has as `mail` need not be
+//! the one Graph accepts in a path, which is the `userPrincipalName`.
+//! The list holds every user with an address, guests and users without
+//! a licence included, and an application access policy does not
+//! shorten it. Which mailboxes the application may read shows only when
+//! one is opened, and a refusal there is told apart as [`Closed`].
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -127,7 +136,30 @@ pub enum Miss {
     Unreachable(anyhow::Error),
 }
 
-/// A mailbox reached: logged in, its folders known.
+/// The server would not open a mailbox: there is no mailbox under the
+/// name in Exchange Online, or the application may not read it.
+#[derive(Debug)]
+pub struct Closed(String);
+
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Closed {}
+
+/// A mailbox of the tenant, as `/users` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mailbox {
+    /// Graph's id for the user.
+    pub id: String,
+    /// The primary address, lower-cased.
+    pub address: String,
+}
+
+/// A mailbox reached: logged in, its folders known. Or a tenant signed
+/// in to, with no mailbox opened yet.
 pub struct Graph<'a> {
     agent: Agent,
     name: &'a str,
@@ -138,6 +170,11 @@ pub struct Graph<'a> {
     login: String,
     base: String,
     token: String,
+    /// The mailbox in the paths of the requests: `user` as configured,
+    /// or a user's id.
+    user: String,
+    /// The mailbox's address, for messages.
+    address: String,
     /// The folders in the server's order, each path with its id.
     folders: Vec<(String, String)>,
     say: Say,
@@ -161,6 +198,12 @@ struct FolderItem {
     display_name: String,
     #[serde(rename = "childFolderCount", default)]
     child_folder_count: u64,
+}
+
+#[derive(Deserialize)]
+struct UserItem {
+    id: String,
+    mail: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -294,8 +337,43 @@ impl<'a> Graph<'a> {
     ///
     /// # Errors
     ///
-    /// As `connect`.
+    /// As `connect`; [`Closed`] when the server will not open the
+    /// mailbox.
     pub fn reach(
+        name: &'a str,
+        account: &'a config::Graph,
+        secret: String,
+        login: &str,
+        base: &str,
+        say: Say,
+    ) -> Result<Self> {
+        let mut graph = Self::sign_in_at(name, account, secret, login, base, say)?;
+        graph.walk(graph.root(), "")?;
+        Ok(graph)
+    }
+
+    /// Sign in to the tenant without opening a mailbox, to list the
+    /// mailboxes with [`mailboxes`](Self::mailboxes) and open them with
+    /// [`open`](Self::open).
+    ///
+    /// # Errors
+    ///
+    /// A tenant that issues no token.
+    pub fn sign_in(
+        name: &'a str,
+        account: &'a config::Graph,
+        secret: String,
+        say: Say,
+    ) -> Result<Self> {
+        Self::sign_in_at(name, account, secret, LOGIN, GRAPH, say)
+    }
+
+    /// [`sign_in`](Self::sign_in) against services standing elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// As `sign_in`.
+    pub fn sign_in_at(
         name: &'a str,
         account: &'a config::Graph,
         secret: String,
@@ -318,16 +396,94 @@ impl<'a> Graph<'a> {
             login: login.trim_end_matches('/').to_string(),
             base: base.trim_end_matches('/').to_string(),
             token: String::new(),
+            user: account.user.clone(),
+            address: account.user.clone(),
             folders: Vec::new(),
             say,
         };
         graph.token = graph.fetch_token()?;
-        let root = format!(
-            "{}/users/{}/mailFolders?$select=id,displayName,childFolderCount&$top=100",
-            graph.base, account.user
-        );
-        graph.walk(root, "")?;
         Ok(graph)
+    }
+
+    /// Every user of the tenant with an address, in the server's order.
+    /// Not every one has a mailbox the application can read: a guest's
+    /// address is that of a mailbox elsewhere, a user without a licence
+    /// has none, and an application access policy may block one.
+    ///
+    /// # Errors
+    ///
+    /// The server will not list the users: the application lacks
+    /// `User.ReadBasic.All`, most often.
+    pub fn mailboxes(&mut self) -> Result<Vec<Mailbox>> {
+        let mut url = format!("{}/users?$select=id,mail&$top=999", self.base);
+        let mut mailboxes = Vec::new();
+        loop {
+            let answer = self.get(&url, None)?;
+            if answer.status == 403 {
+                bail!(
+                    "{}: listing the mailboxes failed ({}); the application needs User.ReadBasic.All with admin consent",
+                    self.name,
+                    answer.trouble()
+                );
+            }
+            if answer.status != 200 {
+                bail!(
+                    "{}: listing the mailboxes failed ({})",
+                    self.name,
+                    answer.trouble()
+                );
+            }
+            let page: Page<UserItem> = answer.json()?;
+            for user in page.value {
+                let Some(mail) = user.mail.filter(|mail| !mail.is_empty()) else {
+                    continue;
+                };
+                mailboxes.push(Mailbox {
+                    id: user.id,
+                    address: mail.to_lowercase(),
+                });
+            }
+            match page.next {
+                Some(next) => url = next,
+                None => return Ok(mailboxes),
+            }
+        }
+    }
+
+    /// The mailbox of the tenant signed in to, reached under `name` with
+    /// the same token: its folder tree from the server.
+    ///
+    /// # Errors
+    ///
+    /// [`Closed`] when the server will not open the mailbox, or another
+    /// error when the folders cannot be listed.
+    pub fn open<'b>(&self, name: &'b str, mailbox: &Mailbox) -> Result<Graph<'b>>
+    where
+        'a: 'b,
+    {
+        let mut graph = Graph {
+            agent: self.agent.clone(),
+            name,
+            account: self.account,
+            secret: self.secret.clone(),
+            login: self.login.clone(),
+            base: self.base.clone(),
+            token: self.token.clone(),
+            user: mailbox.id.clone(),
+            address: mailbox.address.clone(),
+            folders: Vec::new(),
+            say: self.say,
+        };
+        graph.walk(graph.root(), "")?;
+        Ok(graph)
+    }
+
+    /// The first request of the folder tree.
+    fn root(&self) -> String {
+        format!(
+            "{}/users/{}/mailFolders?$select=id,displayName,childFolderCount&$top=100",
+            self.base, self.user
+        )
     }
 
     /// A token for Graph, or why the tenant refused one.
@@ -399,11 +555,16 @@ impl<'a> Graph<'a> {
         })
     }
 
-    /// The folders under `url`, and theirs, into the list.
+    /// The folders under `url`, and theirs, into the list. A refusal of
+    /// the top level is [`Closed`]: the mailbox itself is not open to
+    /// the application.
     fn walk(&mut self, url: String, prefix: &str) -> Result<()> {
         let mut url = url;
         loop {
             let answer = self.get(&url, None)?;
+            if prefix.is_empty() && matches!(answer.status, 403 | 404) {
+                return Err(Closed(self.refused("listing the folders", &answer)).into());
+            }
             if answer.status != 200 {
                 bail!("{}", self.refused("listing the folders", &answer));
             }
@@ -417,7 +578,7 @@ impl<'a> Graph<'a> {
                 if folder.child_folder_count > 0 {
                     let below = format!(
                         "{}/users/{}/mailFolders/{}/childFolders?$select=id,displayName,childFolderCount&$top=100",
-                        self.base, self.account.user, folder.id
+                        self.base, self.user, folder.id
                     );
                     self.walk(below, &path)?;
                 }
@@ -468,7 +629,7 @@ impl<'a> Graph<'a> {
     fn delta(&self, folder_id: &str, select: &str) -> String {
         format!(
             "{}/users/{}/mailFolders/{folder_id}/messages/delta?$select={select}",
-            self.base, self.account.user
+            self.base, self.user
         )
     }
 
@@ -517,10 +678,7 @@ impl<'a> Graph<'a> {
     /// other reason included, [`Miss::Unreachable`] when it gave no
     /// usable answer at all.
     pub fn message(&mut self, id: &str) -> Result<Vec<u8>, Miss> {
-        let url = format!(
-            "{}/users/{}/messages/{id}/$value",
-            self.base, self.account.user
-        );
+        let url = format!("{}/users/{}/messages/{id}/$value", self.base, self.user);
         let answer = self
             .get(&url, None)
             .with_context(|| format!("message {}", shortened(id)))
@@ -546,13 +704,13 @@ impl<'a> Graph<'a> {
                 "{}: {what} failed ({}); the application needs Mail.Read with admin consent, and an application access policy may block {}",
                 self.name,
                 answer.trouble(),
-                self.account.user
+                self.address
             ),
             404 => format!(
                 "{}: {what} failed ({}); no mailbox for {} in this tenant, or it has no licence",
                 self.name,
                 answer.trouble(),
-                self.account.user
+                self.address
             ),
             _ => format!("{}: {what} failed ({})", self.name, answer.trouble()),
         }
@@ -1369,5 +1527,179 @@ mod tests {
         assert_eq!(host_of("nonsense"), "(invalid URL)");
         assert_eq!(shortened("AAMkAGI2TG93AAA="), "AAMkAGI2TG93AAA=");
         assert_eq!(shortened(&"A".repeat(30)), format!("{}…", "A".repeat(20)));
+    }
+
+    /// A tenant account, `user = "*"`.
+    fn tenant_account() -> config::Graph {
+        config::Graph {
+            user: config::EVERY_MAILBOX.to_string(),
+            ..account()
+        }
+    }
+
+    const USERS: &str = "GET /v1.0/users?$select=id,mail&$top=999";
+
+    fn sign_in<'a>(stub: &Stub, account: &'a config::Graph) -> Graph<'a> {
+        Graph::sign_in_at(
+            "m365",
+            account,
+            "s3cret".to_string(),
+            stub.url(),
+            &format!("{}/v1.0", stub.url()),
+            Say::new(true),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_mailboxes_are_the_users_with_an_address_lower_cased() {
+        let stub = Stub::start();
+        stub.script(TOKEN, vec![token("tok")]);
+        let more = format!("{}/v1.0/users/page2", stub.url());
+        stub.script(
+            USERS,
+            vec![Reply::json(
+                200,
+                &json!({
+                    "value": [
+                        { "id": "U1", "mail": "John.Doe@Example.com" },
+                        { "id": "U2", "mail": null },
+                        { "id": "U3" },
+                    ],
+                    "@odata.nextLink": more,
+                }),
+            )],
+        );
+        stub.script(
+            "GET /v1.0/users/page2",
+            vec![Reply::json(
+                200,
+                &json!({ "value": [{ "id": "U4", "mail": "" }, { "id": "U5", "mail": "jane@example.com" }] }),
+            )],
+        );
+        let account = tenant_account();
+        let mut tenant = sign_in(&stub, &account);
+
+        let mailboxes = tenant.mailboxes().unwrap();
+
+        assert_eq!(
+            mailboxes,
+            [
+                Mailbox {
+                    id: "U1".to_string(),
+                    address: "john.doe@example.com".to_string()
+                },
+                Mailbox {
+                    id: "U5".to_string(),
+                    address: "jane@example.com".to_string()
+                },
+            ]
+        );
+        assert_eq!(stub.seen().len(), 3, "signing in opens no mailbox");
+    }
+
+    #[test]
+    fn a_user_list_refused_names_the_permission() {
+        let stub = Stub::start();
+        stub.script(TOKEN, vec![token("tok")]);
+        stub.script(
+            USERS,
+            vec![Reply::json(
+                403,
+                &json!({ "error": { "code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation." } }),
+            )],
+        );
+        let account = tenant_account();
+        let mut tenant = sign_in(&stub, &account);
+
+        let refused = format!("{:#}", tenant.mailboxes().err().unwrap());
+
+        assert!(
+            refused.starts_with(
+                "m365: listing the mailboxes failed (HTTP 403 Authorization_RequestDenied"
+            ),
+            "{refused}"
+        );
+        assert!(refused.contains("User.ReadBasic.All"), "{refused}");
+    }
+
+    #[test]
+    fn a_mailbox_is_opened_by_its_id_with_the_tenants_token() {
+        let stub = Stub::start();
+        stub.script(TOKEN, vec![token("tok")]);
+        stub.script(
+            "GET /v1.0/users/U1/mailFolders?$select=id,displayName,childFolderCount&$top=100",
+            vec![Reply::json(
+                200,
+                &json!({ "value": [folder("F1", "Inbox", 0)] }),
+            )],
+        );
+        let account = tenant_account();
+        let tenant = sign_in(&stub, &account);
+        let mailbox = Mailbox {
+            id: "U1".to_string(),
+            address: "john@example.com".to_string(),
+        };
+
+        let opened = tenant.open(&mailbox.address, &mailbox).unwrap();
+
+        assert_eq!(opened.folders(), ["Inbox"]);
+        let seen = stub.seen();
+        assert_eq!(seen.len(), 2, "one token for the tenant");
+        assert_eq!(seen[1].header("authorization"), Some("Bearer tok"));
+    }
+
+    #[test]
+    fn a_mailbox_the_server_will_not_open_is_closed() {
+        let stub = Stub::start();
+        stub.script(TOKEN, vec![token("tok")]);
+        stub.script(
+            "GET /v1.0/users/U1/mailFolders?$select=id,displayName,childFolderCount&$top=100",
+            vec![Reply::json(
+                404,
+                &json!({ "error": { "code": "MailboxNotEnabledForRESTAPI", "message": "The mailbox is either inactive, soft-deleted, or is hosted on-premise." } }),
+            )],
+        );
+        stub.script(
+            "GET /v1.0/users/U2/mailFolders?$select=id,displayName,childFolderCount&$top=100",
+            vec![Reply::json(
+                403,
+                &json!({ "error": { "code": "ErrorAccessDenied", "message": "Access is denied." } }),
+            )],
+        );
+        stub.script(
+            "GET /v1.0/users/U3/mailFolders?$select=id,displayName,childFolderCount&$top=100",
+            vec![Reply::json(
+                400,
+                &json!({ "error": { "code": "BadRequest" } }),
+            )],
+        );
+        let account = tenant_account();
+        let tenant = sign_in(&stub, &account);
+        let open = |id: &str, address: &str| {
+            let mailbox = Mailbox {
+                id: id.to_string(),
+                address: address.to_string(),
+            };
+            tenant.open(address, &mailbox).err().unwrap()
+        };
+
+        let guest = open("U1", "guest@example.org");
+        assert!(guest.is::<Closed>(), "{guest:#}");
+        assert!(
+            format!("{guest:#}").starts_with(
+                "guest@example.org: listing the folders failed (HTTP 404 MailboxNotEnabledForRESTAPI"
+            ),
+            "{guest:#}"
+        );
+        assert!(
+            format!("{guest:#}").contains("no mailbox for guest@example.org"),
+            "the address, not the id: {guest:#}"
+        );
+        assert!(open("U2", "boss@example.com").is::<Closed>());
+        assert!(
+            !open("U3", "odd@example.com").is::<Closed>(),
+            "only a refusal is closed"
+        );
     }
 }

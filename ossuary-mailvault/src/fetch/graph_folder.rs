@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow};
 
 use super::{Fetch, Marks, Place, Refusals, State, Stored, opening};
 use crate::config::{self, Account};
-use crate::graph::{Graph, Halt, Miss, Round};
+use crate::graph::{Closed, Graph, Halt, Miss, Round};
 use crate::memo::Pending;
 use crate::output::counted;
 use crate::remote::Labels;
@@ -49,21 +49,106 @@ impl Fetch<'_> {
             Ok(secret) => secret.to_string(),
             Err(error) => return Ok(Err(error)),
         };
+        if graph.every_mailbox() {
+            let mut tenant = match Graph::sign_in(&account.name, graph, secret, self.say) {
+                Ok(tenant) => tenant,
+                Err(error) => return Ok(Err(error)),
+            };
+            return self.graph_tenant(account, &mut tenant, state);
+        }
         let mut client = match Graph::connect(&account.name, graph, secret, self.say) {
             Ok(client) => client,
             Err(error) => return Ok(Err(error)),
         };
+        self.graph_mailbox(account, &account.name, &mut client, state)
+    }
+
+    /// Every mailbox of the tenant, each under its address, one after the
+    /// other as if each had an account of its own.
+    ///
+    /// A mailbox the server will not open is left out and counted when no
+    /// fetch of it ever got as far as a resume point: a guest, a user
+    /// without a licence, a mailbox the application access policy keeps
+    /// from the application. One that was fetched before is a failure,
+    /// since a changed policy would otherwise stop its fetch unnoticed. So
+    /// is a tenant in which the application could read no mailbox at all.
+    pub(super) fn graph_tenant(
+        &self,
+        account: &Account,
+        tenant: &mut Graph<'_>,
+        state: &mut State,
+    ) -> Result<Result<()>> {
+        let mailboxes = match tenant.mailboxes() {
+            Ok(mailboxes) => mailboxes,
+            Err(error) => return Ok(Err(error)),
+        };
+        self.say.line(format_args!(
+            "{}: {} with an address in the tenant",
+            account.name,
+            counted(mailboxes.len(), "user", "users")
+        ));
+        let mut opened = 0;
+        let mut closed = 0;
+        for mailbox in &mailboxes {
+            let name = mailbox.address.as_str();
+            if !config::valid_name(name) {
+                state.tally.failed.push(format!(
+                    "{name}: not fetched; an account name is made of letters, digits, '.', '_', '-' and '@'"
+                ));
+                continue;
+            }
+            let mut client = match tenant.open(name, mailbox) {
+                Ok(client) => client,
+                Err(error) if error.is::<Closed>() && !self.memo.has_resume(name)? => {
+                    closed += 1;
+                    continue;
+                }
+                Err(error) => {
+                    state.tally.failed.push(format!("{error:#}"));
+                    continue;
+                }
+            };
+            opened += 1;
+            if let Err(error) = self.graph_mailbox(account, name, &mut client, state)? {
+                state.tally.failed.push(format!("{error:#}"));
+            }
+        }
+        if closed > 0 {
+            self.say.line(format_args!(
+                "{}: {closed} of them skipped: no mailbox in Exchange Online, or one the application may not read",
+                account.name
+            ));
+        }
+        if opened == 0 && closed > 0 {
+            return Ok(Err(anyhow!(
+                "{}: the application could read no mailbox of the {}; it needs Mail.Read with admin consent, and an application access policy may block them",
+                account.name,
+                counted(mailboxes.len(), "user", "users")
+            )));
+        }
+        Ok(Ok(()))
+    }
+
+    /// One mailbox, reached under `name`: the account's own name, or a
+    /// tenant mailbox's address.
+    fn graph_mailbox(
+        &self,
+        account: &Account,
+        name: &str,
+        client: &mut Graph<'_>,
+        state: &mut State,
+    ) -> Result<Result<()>> {
         let folders = match &account.folders {
             Some(folders) => folders.clone(),
             None => match account.unskipped(client.folders(), self.accounts_file) {
                 Ok(folders) => folders,
-                Err(error) => return Ok(Err(error.context(account.name.clone()))),
+                Err(error) => return Ok(Err(error.context(name.to_string()))),
             },
         };
         self.say
-            .line(format_args!("{}", opening(account, folders.len())));
+            .line(format_args!("{}", opening(name, account, folders.len())));
         for folder in &folders {
-            self.graph_folder(account, &mut client, folder, state)?;
+            self.graph_folder(name, client, folder, state)?;
         }
         Ok(Ok(()))
     }
@@ -234,12 +319,12 @@ impl Fetch<'_> {
     /// what an earlier run left included.
     pub(super) fn graph_folder(
         &self,
-        account: &Account,
+        mailbox: &str,
         client: &mut Graph<'_>,
         folder: &str,
         state: &mut State,
     ) -> Result<()> {
-        let place = Place::new(&account.name, folder);
+        let place = Place::new(mailbox, folder);
         let name = &place.name;
         // Categories are taken back against the record.
         self.write_held()?;

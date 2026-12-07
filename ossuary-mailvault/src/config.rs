@@ -105,8 +105,8 @@ impl Source {
         for account in &config.accounts {
             if !valid_name(&account.name) {
                 bail!(
-                    "{}: invalid account name {:?}; use only letters, digits, '.', '_' \
-                     and '-'",
+                    "{}: invalid account name {:?}; use only letters, digits, '.', '_', \
+                     '-' and '@'",
                     path.display(),
                     account.name
                 );
@@ -166,7 +166,7 @@ pub const STARTER: &str = r##"# Mailboxes for `ossuary mailvault fetch`, one [[a
 # An IMAP mailbox with all keys except skip (see iCloud below).
 #
 # [[account]]
-# name = "example.org"         # letters, digits, '.', '_' and '-'
+# name = "example.org"         # letters, digits, '.', '_', '-' and '@'
 # backend = "imap"             # the default
 # host = "imap.example.org"
 # port = 993                   # the default
@@ -216,7 +216,9 @@ pub const STARTER: &str = r##"# Mailboxes for `ossuary mailvault fetch`, one [[a
 
 # A Microsoft 365 mailbox, read over MS Graph. The login is an app
 # registration in Azure with the Mail.Read permission; user is the
-# address of the mailbox.
+# address of the mailbox. user = "*" fetches every mailbox the
+# application can read, each under its address as the account name; the
+# application then also needs the User.ReadBasic.All permission.
 #
 # [[account]]
 # name = "m365"
@@ -297,9 +299,13 @@ pub struct Graph {
     pub tenant_id: String,
     pub client_id: String,
     pub client_secret: Option<String>,
-    /// The mailbox to read, as its address.
+    /// The mailbox to read, as its address, or [`EVERY_MAILBOX`].
     pub user: String,
 }
+
+/// The `user` of an account that stands for every mailbox of the
+/// tenant the application can read.
+pub const EVERY_MAILBOX: &str = "*";
 
 fn default_port() -> u16 {
     993
@@ -444,14 +450,15 @@ impl Config {
 }
 
 /// A name opens every `mailbox:place` value, and the first colon ends
-/// it — so a name holds no colon, and nothing else that would make a
-/// place hard to read back. The same rule holds for a mailbox taken
-/// over from a vault.
+/// it, so a name holds no colon, and nothing else that would make a
+/// place hard to read back. `@` is allowed because the mailboxes of a
+/// tenant are named by their addresses. The same rule holds for a
+/// mailbox taken over from a vault.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
 }
 
 impl Account {
@@ -597,6 +604,12 @@ impl Imap {
 }
 
 impl Graph {
+    /// Whether the account stands for every mailbox of the tenant.
+    #[must_use]
+    pub fn every_mailbox(&self) -> bool {
+        self.user == EVERY_MAILBOX
+    }
+
     /// The application's secret, which the file may leave out only to
     /// have it commanded.
     ///
@@ -759,6 +772,27 @@ mod tests {
             load("[[account]]\nhost = \"h\"\nuser = \"u\"\n").is_err(),
             "no name, no account"
         );
+        assert!(
+            load("[[account]]\nname = \"john@example.com\"\nhost = \"h\"\nuser = \"u\"\n").is_ok(),
+            "an address is a name"
+        );
+    }
+
+    #[test]
+    fn a_star_for_user_stands_for_every_mailbox() {
+        let graph = |user: &str| {
+            let config = load(&format!(
+                "[[account]]\nname = \"m365\"\nbackend = \"msgraph\"\ntenant_id = \"t\"\n\
+                 client_id = \"c\"\nclient_secret = \"s\"\nuser = \"{user}\"\n"
+            ))
+            .unwrap();
+            match config.accounts[0].reach().unwrap() {
+                Reach::Graph(graph) => graph,
+                Reach::Imap(_) => unreachable!(),
+            }
+        };
+        assert!(graph("*").every_mailbox());
+        assert!(!graph("john@example.com").every_mailbox());
     }
 
     #[test]

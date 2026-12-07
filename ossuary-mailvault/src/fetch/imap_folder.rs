@@ -108,8 +108,10 @@ impl Fetch<'_> {
                 Err(error) => return Ok(Err(error.context(account.name.clone()))),
             },
         };
-        self.say
-            .line(format_args!("{}", opening(account, folders.len())));
+        self.say.line(format_args!(
+            "{}",
+            opening(&account.name, account, folders.len())
+        ));
         self.imap_folders(account, &mut remote, &folders, state)?;
         remote.logout();
         Ok(Ok(()))

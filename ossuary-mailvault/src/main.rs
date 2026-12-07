@@ -46,9 +46,9 @@ mod tally;
 mod utf7;
 
 use config::{Account, Config, Reach, Source};
-use graph::Graph;
+use graph::{Closed, Graph};
 use memo::Memo;
-use output::Say;
+use output::{Say, counted};
 use remote::{Mailbox as _, Remote};
 use tally::Tally;
 
@@ -219,7 +219,7 @@ struct AddArgs {
     dir: PathBuf,
 
     /// The account name for the places of the messages: letters,
-    /// digits, `.`, `_` and `-`
+    /// digits, `.`, `_`, `-` and `@`
     #[arg(long, value_name = "ACCOUNT")]
     account: String,
 
@@ -378,7 +378,9 @@ fn add(
         );
     }
     if !config::valid_name(account) {
-        bail!("--account {account}: an account name is made of letters, digits, `.`, `_` and `-`");
+        bail!(
+            "--account {account}: an account name is made of letters, digits, `.`, `_`, `-` and `@`"
+        );
     }
     let seen = seen
         .as_deref()
@@ -496,51 +498,93 @@ fn chosen<'a>(config: &'a Config, names: &[String]) -> Result<Vec<&'a Account>> 
     Ok(chosen)
 }
 
-/// Every folder of each account on stdout. An account that cannot be
-/// reached is reported on stderr, and the others are still listed.
+/// Every folder of each account on stdout. An account or a mailbox
+/// that cannot be reached is reported on stderr, and the others are
+/// still listed.
 fn folders(accounts: &[&Account], say: Say) -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
     let mut failed = 0;
     for account in accounts {
-        let names = match account_folders(account, say) {
-            Ok(names) => names,
+        let listed = match account_folders(account, say) {
+            Ok(listed) => listed,
             Err(error) => {
                 eprintln!("{error:#}");
                 failed += 1;
                 continue;
             }
         };
-        for name in names {
-            match writeln!(out, "{}", place::folder(&account.name, &name)) {
-                Ok(()) => {}
-                // The reader closed the pipe (`| head`) and has what it wanted.
-                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-                    return Ok(ExitCode::SUCCESS);
+        for (mailbox, names) in listed {
+            let names = match names {
+                Ok(names) => names,
+                Err(error) => {
+                    eprintln!("{error:#}");
+                    failed += 1;
+                    continue;
                 }
-                Err(error) => return Err(error).context("writing to stdout"),
+            };
+            for name in names {
+                match writeln!(out, "{}", place::folder(&mailbox, &name)) {
+                    Ok(()) => {}
+                    // The reader closed the pipe (`| head`) and has what it wanted.
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    Err(error) => return Err(error).context("writing to stdout"),
+                }
             }
         }
     }
     if failed == 0 {
         return Ok(ExitCode::SUCCESS);
     }
-    eprintln!("{failed} account(s) failed, listed above");
+    eprintln!("{failed} failed, listed above");
     Ok(ExitCode::FAILURE)
 }
 
-/// The folders of one account, as the server names them.
-fn account_folders(account: &Account, say: Say) -> Result<Vec<String>> {
+/// The folders of one account as the server names them, by mailbox:
+/// the account's own, or with `user = "*"` every mailbox of the tenant
+/// the application can read, each under its address.
+fn account_folders(account: &Account, say: Say) -> Result<Vec<(String, Result<Vec<String>>)>> {
     match account.reach()? {
         Reach::Imap(imap) => {
             let password = imap.password(&account.name)?;
             let mut remote = Remote::connect(&account.name, &imap, password)?;
             let folders = remote.folders().with_context(|| account.name.clone());
             remote.logout();
-            folders
+            Ok(vec![(account.name.clone(), folders)])
         }
         Reach::Graph(graph) => {
             let secret = graph.secret(&account.name)?.to_string();
-            Ok(Graph::connect(&account.name, &graph, secret, say)?.folders())
+            if !graph.every_mailbox() {
+                let client = Graph::connect(&account.name, &graph, secret, say)?;
+                return Ok(vec![(account.name.clone(), Ok(client.folders()))]);
+            }
+            let mut tenant = Graph::sign_in(&account.name, &graph, secret, say)?;
+            let mailboxes = tenant.mailboxes()?;
+            let mut listed = Vec::new();
+            let mut closed = 0;
+            for mailbox in &mailboxes {
+                match tenant.open(&mailbox.address, mailbox) {
+                    Ok(client) => listed.push((mailbox.address.clone(), Ok(client.folders()))),
+                    Err(error) if error.is::<Closed>() => closed += 1,
+                    Err(error) => listed.push((mailbox.address.clone(), Err(error))),
+                }
+            }
+            if closed > 0 {
+                say.line(format_args!(
+                    "{}: {closed} of {} with an address skipped: no mailbox in Exchange Online, or one the application may not read",
+                    account.name,
+                    counted(mailboxes.len(), "user", "users")
+                ));
+            }
+            if listed.is_empty() && closed > 0 {
+                bail!(
+                    "{}: the application could read no mailbox of the {}; it needs Mail.Read with admin consent, and an application access policy may block them",
+                    account.name,
+                    counted(mailboxes.len(), "user", "users")
+                );
+            }
+            Ok(listed)
         }
     }
 }

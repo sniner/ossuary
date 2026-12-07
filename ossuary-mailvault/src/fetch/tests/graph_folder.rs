@@ -108,7 +108,7 @@ fn fetch(bench: &Bench, stub: &Stub, account: &Account, full: bool, dry_run: boo
     .unwrap();
     let mut state = caught(bench);
     fetch
-        .graph_folder(account, &mut client, "Inbox", &mut state)
+        .graph_folder(&account.name, &mut client, "Inbox", &mut state)
         .unwrap();
     state.tally
 }
@@ -133,7 +133,7 @@ fn compare(bench: &Bench, stub: &Stub, account: &Account, dry_run: bool) -> Tall
     .unwrap();
     let mut state = caught(bench);
     fetch
-        .graph_folder(account, &mut client, "Inbox", &mut state)
+        .graph_folder(&account.name, &mut client, "Inbox", &mut state)
         .unwrap();
     state.tally
 }
@@ -805,7 +805,7 @@ fn a_folder_the_mailbox_does_not_have_is_named_with_what_it_has() {
     .unwrap();
     let mut state = caught(&bench);
     fetch
-        .graph_folder(&account, &mut client, "Drafts", &mut state)
+        .graph_folder(&account.name, &mut client, "Drafts", &mut state)
         .unwrap();
     assert_eq!(
         state.tally.failed,
@@ -835,4 +835,161 @@ fn a_point_naming_another_host_is_worth_as_much_as_none() {
         "nothing went anywhere else"
     );
     assert!(link(&bench).unwrap().ends_with("/delta/one"));
+}
+
+/// An account for every mailbox of the tenant.
+fn tenant_account() -> Account {
+    toml::from_str(
+        "name = \"m365\"\nbackend = \"msgraph\"\ntenant_id = \"tenant\"\n\
+         client_id = \"client\"\nclient_secret = \"s3cret\"\nuser = \"*\"\n",
+    )
+    .unwrap()
+}
+
+/// A tenant of two users: `John@example.com` as `U1`, whose mailbox has
+/// one folder, `Inbox` as `F1`, holding `M1`; and a guest as `U2`, for
+/// whom Graph has no mailbox. `readable` says whether the application
+/// may read U1's mailbox.
+fn tenant_stub(readable: bool) -> Stub {
+    let stub = Stub::start();
+    stub.script(
+        "POST /tenant/oauth2/v2.0/token",
+        vec![Reply::json(200, &json!({ "access_token": "tok" }))],
+    );
+    stub.script(
+        "GET /v1.0/users?$select=id,mail&$top=999",
+        vec![Reply::json(
+            200,
+            &json!({ "value": [
+                { "id": "U1", "mail": "John@example.com" },
+                { "id": "U2", "mail": "guest@example.org" },
+            ] }),
+        )],
+    );
+    let folders = "GET /v1.0/users/U1/mailFolders?$select=id,displayName,childFolderCount&$top=100";
+    if readable {
+        stub.script(
+            folders,
+            vec![Reply::json(
+                200,
+                &json!({ "value": [{ "id": "F1", "displayName": "Inbox", "childFolderCount": 0 }] }),
+            )],
+        );
+    } else {
+        stub.script(
+            folders,
+            vec![Reply::json(
+                403,
+                &json!({ "error": { "code": "ErrorAccessDenied", "message": "Access is denied." } }),
+            )],
+        );
+    }
+    stub.script(
+        "GET /v1.0/users/U2/mailFolders?$select=id,displayName,childFolderCount&$top=100",
+        vec![Reply::json(
+            404,
+            &json!({ "error": { "code": "MailboxNotEnabledForRESTAPI", "message": "The mailbox is either inactive, soft-deleted, or is hosted on-premise." } }),
+        )],
+    );
+    stub.script(
+        "GET /v1.0/users/U1/mailFolders/F1/messages/delta?$select=id,categories",
+        vec![Reply::json(
+            200,
+            &json!({ "value": [{ "id": "M1" }], "@odata.deltaLink": format!("{}/v1.0/delta/L1", stub.url()) }),
+        )],
+    );
+    stub.script(
+        "GET /v1.0/users/U1/messages/M1/$value",
+        vec![Reply::bytes(200, &message("M1").0)],
+    );
+    stub
+}
+
+fn fetch_tenant(bench: &Bench, stub: &Stub) -> (Tally, Result<()>) {
+    let options = options(false, false);
+    let fetch = fetcher(bench, &options);
+    let account = tenant_account();
+    let graph = graph(&account);
+    let mut tenant = Graph::sign_in_at(
+        &account.name,
+        &graph,
+        "s3cret".to_string(),
+        stub.url(),
+        &format!("{}/v1.0", stub.url()),
+        Say::new(true),
+    )
+    .unwrap();
+    let mut state = caught(bench);
+    let outcome = fetch
+        .graph_tenant(&account, &mut tenant, &mut state)
+        .unwrap();
+    fetch.write_held().unwrap();
+    (state.tally, outcome)
+}
+
+#[test]
+fn a_tenant_is_fetched_mailbox_by_mailbox_under_each_address() {
+    let bench = bench();
+    let stub = tenant_stub(true);
+
+    let (tally, outcome) = fetch_tenant(&bench, &stub);
+
+    outcome.unwrap();
+    assert!(tally.failed.is_empty(), "{:?}", tally.failed);
+    assert_eq!(tally.stored, 1);
+    assert_eq!(
+        held(&bench, &message("M1").0, place::ATTRIBUTE),
+        ["john@example.com:Inbox"]
+    );
+    assert!(
+        bench
+            .memo
+            .graph_resume("john@example.com", "Inbox")
+            .unwrap()
+            .is_some(),
+        "the resume point is kept under the address"
+    );
+    assert!(
+        !bench.memo.has_resume("guest@example.org").unwrap(),
+        "the guest has no mailbox and is skipped"
+    );
+}
+
+#[test]
+fn a_mailbox_fetched_before_and_refused_now_is_a_failure() {
+    let bench = bench();
+    bench.memo.begin().unwrap();
+    bench
+        .memo
+        .advance_graph("guest@example.org", "Inbox", "https://example.com/delta")
+        .unwrap();
+    bench.memo.commit().unwrap();
+    let stub = tenant_stub(true);
+
+    let (tally, outcome) = fetch_tenant(&bench, &stub);
+
+    outcome.unwrap();
+    assert_eq!(tally.stored, 1, "the other mailbox is fetched all the same");
+    assert_eq!(tally.failed.len(), 1, "{:?}", tally.failed);
+    assert!(
+        tally.failed[0].starts_with("guest@example.org: listing the folders failed (HTTP 404"),
+        "{}",
+        tally.failed[0]
+    );
+}
+
+#[test]
+fn a_tenant_in_which_no_mailbox_can_be_read_is_a_failure() {
+    let bench = bench();
+    let stub = tenant_stub(false);
+
+    let (tally, outcome) = fetch_tenant(&bench, &stub);
+
+    let refused = format!("{:#}", outcome.err().unwrap());
+    assert!(
+        refused.starts_with("m365: the application could read no mailbox of the 2 users"),
+        "{refused}"
+    );
+    assert!(tally.failed.is_empty(), "{:?}", tally.failed);
+    assert_eq!(tally.stored, 0);
 }

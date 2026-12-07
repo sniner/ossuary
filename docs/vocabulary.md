@@ -482,7 +482,10 @@ added when it is first needed.
   and the folder in that account, as one value. The value is the
   account's name as given in `mailvault.toml`, a colon, and the folder
   as the server names it (`"example.org:INBOX"`,
-  `"example.org:[Gmail]/All Mail"`). Account and folder are one value
+  `"example.org:[Gmail]/All Mail"`). For an account that reads every
+  mailbox of a Microsoft 365 tenant, the account part is each
+  mailbox's primary address in lower case
+  (`"john.doe@example.com:Inbox"`). Account and folder are one value
   so that for a message in two folders of two accounts it stays known
   which folder was in which account. Like `file:path`, the value
   records a sighting and is true for the time of that sighting: if an

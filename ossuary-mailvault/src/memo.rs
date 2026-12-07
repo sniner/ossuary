@@ -508,6 +508,19 @@ impl Memo {
             .transpose()
     }
 
+    /// Whether any folder of the account has a resume point: whether a
+    /// fetch of it ever listed a folder to the end.
+    ///
+    /// # Errors
+    ///
+    /// `SQLite` refusing.
+    pub fn has_resume(&self, account: &str) -> Result<bool> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM resume WHERE account = ?1)")?;
+        Ok(statement.query_row(params![account], |row| row.get(0))?)
+    }
+
     fn set_resume(&self, at: &At, state: &Resume) -> Result<()> {
         let mut statement = self.connection.prepare_cached(
             "INSERT INTO resume (account, folder, state) VALUES (?1, ?2, ?3)

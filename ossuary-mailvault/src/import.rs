@@ -614,7 +614,7 @@ fn read_log(path: &Path, names: &[String], gathered: &mut Gathered) -> Result<()
         // holding one would make every place of this file unreadable.
         if !valid_name(mailbox) {
             bail!(
-                "invalid mailbox name {mailbox:?} (letters, digits, '.', '_' and '-' only); \
+                "invalid mailbox name {mailbox:?} (letters, digits, '.', '_', '-' and '@' only); \
                  rename it in the log file, or import only the other mailboxes by naming them"
             );
         }

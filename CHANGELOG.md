@@ -5,6 +5,14 @@ is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`ossuary mailvault`: `user = "*"` on a Microsoft 365 account fetches every mailbox of the
+  tenant** that the application can read, each named by its primary address:
+  `mailbox:place = "john.doe@example.com:Inbox"`. The application also needs the
+  `User.ReadBasic.All` permission. A mailbox that cannot be read, such as a guest's, is skipped and
+  counted; one that was fetched before is an error. Account names may now contain `@`
+
 ### Changed
 
 - **Building or updating the query index is announced before it starts,** with the number of log

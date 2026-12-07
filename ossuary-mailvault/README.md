@@ -96,7 +96,7 @@ The tenant and client ids can also come from a command, as
 |---|---|
 | `tenant_id`, `client_id` | the application registered in Azure, with the `Mail.Read` application permission granted by an administrator. That permission covers every mailbox in the tenant; an administrator can restrict it to this mailbox with an application access policy |
 | `client_secret` | the application's secret. Keep it in a password manager and use `client_secret_cmd` |
-| `user` | the address of the mailbox to read. It is not a login |
+| `user` | the address of the mailbox to read. It is not a login. `*` reads every mailbox of the tenant (see [Every mailbox of a tenant](#every-mailbox-of-a-tenant)) |
 | `folders`, `skip` | as above; the folder names Outlook shows, in the mailbox's language, with a subfolder written as `Inbox/Projects` |
 
 IMAP keys on an `msgraph` account are rejected, and `msgraph` keys on an
@@ -104,6 +104,41 @@ IMAP account.
 
 To fetch only some accounts, name them:
 `ossuary mailvault fetch example.org`.
+
+### Every mailbox of a tenant
+
+With `user = "*"`, a Microsoft 365 account stands for every mailbox of
+the tenant that the application can read. To list the users, the
+application also needs the `User.ReadBasic.All` application permission,
+granted by an administrator.
+
+```toml
+[[account]]
+name = "m365"
+backend = "msgraph"
+tenant_id = "00000000-0000-0000-0000-000000000000"
+client_id = "11111111-1111-1111-1111-111111111111"
+client_secret_cmd = "pass show m365/client-secret"
+user = "*"
+```
+
+Each mailbox is fetched as if it had an account of its own, named by its
+primary address in lower case: its places are recorded as
+`john.doe@example.com:Inbox`, and its resume points are kept under that
+name. When the primary address of a mailbox changes, the mailbox is
+fetched again in full under the new name. `folders` and `skip` apply to
+every mailbox, with the folder names Outlook shows in each mailbox's
+language. A folder or a `skip` name that a mailbox does not have is an
+error for that mailbox.
+
+The tenant lists every user with an address, including guests, users
+without a licence and users whose mailbox an application access policy
+blocks. A mailbox that cannot be read is skipped, and the run says how
+many were. A mailbox that was fetched before and cannot be read now is
+an error, and so is a tenant in which no mailbox can be read.
+
+`ossuary mailvault fetch m365` fetches every mailbox of the tenant. A
+single mailbox of a tenant cannot be chosen by its address.
 
 ## Who may write the file
 

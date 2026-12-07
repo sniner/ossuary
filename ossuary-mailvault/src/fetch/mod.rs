@@ -194,18 +194,15 @@ pub fn run(
     Ok(state.tally)
 }
 
-/// The line that opens an account: how many folders it fetches, and
-/// which ones its `skip` list leaves out.
-fn opening(account: &Account, fetched: usize) -> String {
+/// The line that opens a mailbox: how many folders it fetches, and
+/// which ones the account's `skip` list leaves out. `name` is the
+/// mailbox's: the account's own, or a tenant mailbox's address.
+fn opening(name: &str, account: &Account, fetched: usize) -> String {
     let count = counted(fetched, "folder", "folders");
     if account.skip.is_empty() {
-        format!("{}: {count}", account.name)
+        format!("{name}: {count}")
     } else {
-        format!(
-            "{}: {count}, skipped: {}",
-            account.name,
-            account.skip.join(", ")
-        )
+        format!("{name}: {count}, skipped: {}", account.skip.join(", "))
     }
 }
 
