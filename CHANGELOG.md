@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file. The format
 is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **`ossuary mailvault` and the WebDAV connections of `ossuary sync` offer post-quantum key
+  exchange** (X25519MLKEM768) to servers that support it: their TLS connections use aws-lc-rs
+  instead of ring
+
 ## [0.28.0] - 2026-12-07
 
 ### Added

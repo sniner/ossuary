@@ -360,7 +360,13 @@ fn tls(name: &str, account: &Imap) -> Result<StreamOwned<ClientConnection, TcpSt
     let roots = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    let config = rustls::ClientConfig::builder()
+    // The provider is named, not taken from rustls' features: a build of
+    // the whole workspace also enables `ring` for ossuary-sync's reqwest,
+    // and with two providers enabled `ClientConfig::builder()` panics.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .with_context(|| format!("{name}: TLS setup failed"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let server = ServerName::try_from(account.host.clone())
