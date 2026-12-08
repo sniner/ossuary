@@ -26,8 +26,10 @@ $ brew install ocrmypdf poppler tesseract-lang        # macOS
 $ apt install ocrmypdf poppler-utils tesseract-ocr-deu   # Debian, Ubuntu
 ```
 
-`--identify` fails with a message naming what to install when one of
-them, or a language pack for Tesseract, is missing.
+`--identify` fails with a message naming what to install when `ocrmypdf` or
+`pdftotext` is missing. What OCRmyPDF needs in turn, such as the language
+data for Tesseract, is reported by OCRmyPDF for each file; such a file is
+examined again in the next run.
 
 ## Settings
 
@@ -65,9 +67,12 @@ empty section, so the sections line up with the pages of the document.
 On `text.txt`:
 
 ```
-ocr:engine = "ocrmypdf 17.14.2, tesseract 5.5.5"
+ocr:engine = "ocrmypdf 17.14.2, tesseract"
 ocr:languages = "deu+eng"
 ```
+
+`ocr:engine` names the version of OCRmyPDF and the engine it was told to
+use; the version of the engine itself is not recorded.
 
 A PDF that cannot be read, or that is encrypted, gets a `prov:note` with the
 reason, and no text file.

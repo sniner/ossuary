@@ -36,7 +36,6 @@ const IMAGE_MIMES: [&str; 3] = ["image/jpeg", "image/png", "image/tiff"];
 const LANGUAGES: &str = "OSSUARY_OCR_LANGUAGES";
 const ENGINE: &str = "OSSUARY_OCR_ENGINE";
 
-/// What `ocrmypdf` uses when `--language` is not given.
 const DEFAULT_LANGUAGES: &str = "eng";
 const DEFAULT_ENGINE: &str = "tesseract";
 
@@ -91,22 +90,22 @@ enum Contract {
 
 /// The settings from the environment.
 struct Settings {
-    /// For `ocrmypdf --language`, such as `deu+eng`; `None` keeps its default.
-    languages: Option<String>,
-    /// For `ocrmypdf --ocr-engine`. Always passed: with `auto`, `ocrmypdf`
-    /// picks among the engines installed, and the record could not say
-    /// which one recognized the text.
+    /// For `ocrmypdf --language`, such as `deu+eng`.
+    languages: String,
+    /// For `ocrmypdf --ocr-engine`.
+    ///
+    /// Both are always passed, so the recorded values are the ones used.
+    /// With `--ocr-engine auto`, `ocrmypdf` picks among the engines
+    /// installed, and the record could not say which one it was.
     engine: String,
 }
 
 impl Settings {
     fn from_env() -> Result<Self, String> {
-        let languages = setting(LANGUAGES)?;
-        if let Some(value) = &languages
-            && !language_codes(value)
-        {
+        let languages = setting(LANGUAGES)?.unwrap_or_else(|| DEFAULT_LANGUAGES.to_string());
+        if !language_codes(&languages) {
             return Err(format!(
-                "{LANGUAGES} is `{value}`; set it to tesseract language codes joined by `+`, such as `deu+eng`"
+                "{LANGUAGES} is `{languages}`; set it to tesseract language codes joined by `+`, such as `deu+eng`"
             ));
         }
         let engine = setting(ENGINE)?.unwrap_or_else(|| DEFAULT_ENGINE.to_string());
@@ -119,10 +118,6 @@ impl Settings {
             ));
         }
         Ok(Self { languages, engine })
-    }
-
-    fn languages(&self) -> &str {
-        self.languages.as_deref().unwrap_or(DEFAULT_LANGUAGES)
     }
 }
 
@@ -144,11 +139,11 @@ fn language_codes(value: &str) -> bool {
         .all(|code| !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-/// The two contracts, once the programs they run are known to be there. A
-/// missing program or language pack fails here, once, instead of failing
-/// every file of a run.
+/// The two contracts, once the settings are valid and the programs this
+/// extractor starts itself are there. What `ocrmypdf` needs in turn is
+/// left to `ocrmypdf`, which reports it for each file.
 fn identify() -> ExitCode {
-    if let Err(problem) = Settings::from_env().and_then(|settings| check_tools(&settings)) {
+    if let Err(problem) = Settings::from_env().and_then(|_| check_tools()) {
         eprintln!("{problem}");
         return ExitCode::FAILURE;
     }
@@ -175,7 +170,7 @@ fn identify() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn check_tools(settings: &Settings) -> Result<(), String> {
+fn check_tools() -> Result<(), String> {
     if !on_path("ocrmypdf", "--version") {
         return Err(
             "no `ocrmypdf` on PATH; install OCRmyPDF (Homebrew: ocrmypdf, Debian: ocrmypdf), then run again"
@@ -187,41 +182,6 @@ fn check_tools(settings: &Settings) -> Result<(), String> {
             "no `pdftotext` on PATH; install poppler (Homebrew: poppler, Debian: poppler-utils), then run again"
                 .into(),
         );
-    }
-    // Other engines bring their own models; only tesseract has language
-    // packs that can be checked from here.
-    if settings.engine != "tesseract" {
-        return Ok(());
-    }
-    let Some(installed) = tesseract_languages() else {
-        return Err(
-            "no `tesseract` on PATH; install Tesseract (Homebrew: tesseract, Debian: tesseract-ocr), then run again"
-                .into(),
-        );
-    };
-    let has = |code: &str| installed.iter().any(|have| have == code);
-    if !has("osd") {
-        return Err(
-            "tesseract has no `osd` data, which the detection of rotated pages needs; install it (Homebrew: tesseract, Debian: tesseract-ocr-osd), then run again"
-                .into(),
-        );
-    }
-    if let Some(code) = settings.languages().split('+').find(|code| !has(code)) {
-        let homebrew = if code == "eng" {
-            "tesseract"
-        } else {
-            "tesseract-lang"
-        };
-        let install = format!("install it (Homebrew: {homebrew}, Debian: tesseract-ocr-{code})");
-        return Err(if settings.languages.is_some() {
-            format!(
-                "tesseract has no language data for `{code}` from {LANGUAGES}; {install} or remove it from {LANGUAGES}, then run again"
-            )
-        } else {
-            format!(
-                "tesseract has no language data for `{code}`, the default while {LANGUAGES} is not set; {install} or set {LANGUAGES}, then run again"
-            )
-        });
     }
     Ok(())
 }
@@ -237,24 +197,6 @@ fn on_path(program: &str, argument: &str) -> bool {
             .stderr(Stdio::null())
             .status(),
         Err(error) if error.kind() == io::ErrorKind::NotFound
-    )
-}
-
-/// The language packs tesseract has, or `None` when it cannot be started.
-fn tesseract_languages() -> Option<Vec<String>> {
-    let output = Command::new("tesseract")
-        .arg("--list-langs")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    // The first line names the data directory.
-    Some(
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .skip(1)
-            .map(|line| line.trim().to_string())
-            .filter(|line| !line.is_empty())
-            .collect(),
     )
 }
 
@@ -431,11 +373,9 @@ fn ocrmypdf(
         .arg("--invalidate-digital-signatures")
         .args(["--image-dpi", IMAGE_DPI])
         .args(["--ocr-engine", &settings.engine])
+        .args(["--language", &settings.languages])
         .arg("--sidecar")
         .arg(&sidecar);
-    if let Some(languages) = &settings.languages {
-        command.args(["--language", languages]);
-    }
     if let Some(pages) = pages {
         command.args(["--pages", &page_list(pages)]);
     }
@@ -455,10 +395,12 @@ fn ocrmypdf(
         Some(OCRMYPDF_ENCRYPTED) => Ok(Err(
             "the document is encrypted; ocrmypdf does not read encrypted documents".into(),
         )),
+        // ocrmypdf explains a problem over several lines, such as a missing
+        // language pack with the documentation link, so all of it is passed on.
         _ => Err(io::Error::other(format!(
-            "ocrmypdf failed ({}): {}",
+            "ocrmypdf failed ({}):\n{}",
             output.status,
-            last_line(&output.stderr)
+            String::from_utf8_lossy(&output.stderr).trim()
         ))),
     }
 }
@@ -513,28 +455,20 @@ fn write_text(directory: &Path, pages: &[String], settings: &Settings) -> io::Re
     );
     println!(
         "{}",
-        json!({ "file": "text.txt", "attribute": "ocr:languages", "value": settings.languages() })
+        json!({ "file": "text.txt", "attribute": "ocr:languages", "value": settings.languages })
     );
     Ok(())
 }
 
-/// The programs that recognized the text, with their versions where they
-/// report one, such as `ocrmypdf 17.14.2, tesseract 5.5.5`.
+/// The program and the engine it was told to use, such as
+/// `ocrmypdf 17.14.2, tesseract`. The engine's own version is not known
+/// here: which program `ocrmypdf` runs for it is up to `ocrmypdf`.
 fn engine(settings: &Settings) -> String {
     let ocrmypdf = first_line("ocrmypdf", "--version").map_or_else(
         || "ocrmypdf".to_string(),
         |version| format!("ocrmypdf {version}"),
     );
-    // tesseract's first line is already "tesseract 5.5.5".
-    let engine = if settings.engine == "tesseract" {
-        first_line("tesseract", "--version")
-    } else {
-        None
-    };
-    format!(
-        "{ocrmypdf}, {}",
-        engine.unwrap_or_else(|| settings.engine.clone())
-    )
+    format!("{ocrmypdf}, {}", settings.engine)
 }
 
 fn first_line(program: &str, argument: &str) -> Option<String> {
@@ -549,16 +483,6 @@ fn first_line(program: &str, argument: &str) -> Option<String> {
         .trim()
         .to_string();
     (output.status.success() && !line.is_empty()).then_some(line)
-}
-
-fn last_line(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("no message")
-        .trim()
-        .to_string()
 }
 
 /// A note goes on the record as `prov:note` and to stderr, in the same words.
