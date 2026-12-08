@@ -21,9 +21,20 @@ that `grep` and the extractors for plain text read like any other.
 tested with version 17. The `pdf` contract also needs `pdftotext` from
 poppler.
 
+On Linux, OCRmyPDF uses Tesseract:
+
 ```console
-$ brew install ocrmypdf poppler tesseract-lang        # macOS
 $ apt install ocrmypdf poppler-utils tesseract-ocr-deu   # Debian, Ubuntu
+```
+
+On macOS, it uses the text recognition built into the system, through the
+plugin [OCRmyPDF-AppleOCR](https://github.com/mkyt/OCRmyPDF-AppleOCR). The
+plugin is a Python package that has to be installed together with
+OCRmyPDF. It uses Tesseract to detect the orientation of pages.
+
+```console
+$ brew install poppler tesseract
+$ uv tool install ocrmypdf --with ocrmypdf-appleocr
 ```
 
 `--identify` fails with a message naming what to install when `ocrmypdf` or
@@ -33,16 +44,11 @@ examined again in the next run.
 
 ## Settings
 
-The settings are read from the environment:
+`OSSUARY_OCR_LANGUAGES` sets the languages of the documents, as language
+codes joined by `+`, such as `deu+eng`. Default: `eng`. On macOS, the codes
+must be ones the plugin supports (see its README).
 
-- `OSSUARY_OCR_LANGUAGES`: the languages of the documents as Tesseract
-  language codes joined by `+`, such as `deu+eng`. Default: `eng`.
-- `OSSUARY_OCR_ENGINE`: the engine OCRmyPDF uses, as for
-  `ocrmypdf --ocr-engine`. Default: `tesseract`. On macOS, the
-  [OCRmyPDF-AppleOCR](https://github.com/mkyt/OCRmyPDF-AppleOCR) plugin adds
-  `appleocr`, which uses the text recognition built into macOS.
-
-A file is recognized once. After changing a setting, run
+A file is recognized once. After changing the languages, run
 `ossuary extract ocr --full` to recognize the files again.
 
 ## Which pages are recognized
@@ -72,7 +78,8 @@ ocr:languages = "deu+eng"
 ```
 
 `ocr:engine` names the version of OCRmyPDF and the engine it was told to
-use; the version of the engine itself is not recorded.
+use: `tesseract`, or `appleocr` on macOS. The version of the engine itself
+is not recorded.
 
 A PDF that cannot be read, or that is encrypted, gets a `prov:note` with the
 reason, and no text file.

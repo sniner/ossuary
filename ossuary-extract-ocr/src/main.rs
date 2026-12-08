@@ -12,12 +12,13 @@
 //! an empty section. A document whose pages all have usable text costs one
 //! `pdftotext` run and no OCR.
 //!
-//! The protocol passes no settings, so they come from the environment:
-//! `OSSUARY_OCR_LANGUAGES` for `ocrmypdf --language` and
-//! `OSSUARY_OCR_ENGINE` for `ocrmypdf --ocr-engine`. Like the poppler
-//! version for `ossuary-extract-pdf`, neither is part of the sources, so a
-//! change reaches files already examined only through
-//! `ossuary extract ocr --full`. Both are recorded on each text file.
+//! The engine depends on the platform: on macOS the text recognition of the
+//! system through the OCRmyPDF-AppleOCR plugin, elsewhere tesseract. The
+//! languages come from `OSSUARY_OCR_LANGUAGES`, since the protocol passes
+//! no settings. Like the poppler version for `ossuary-extract-pdf`,
+//! neither is part of the sources, so a change reaches files already
+//! examined only through `ossuary extract ocr --full`. Both are recorded on
+//! each text file.
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -34,10 +35,15 @@ const IMAGE_GENERATION: u32 = 1;
 const IMAGE_MIMES: [&str; 3] = ["image/jpeg", "image/png", "image/tiff"];
 
 const LANGUAGES: &str = "OSSUARY_OCR_LANGUAGES";
-const ENGINE: &str = "OSSUARY_OCR_ENGINE";
-
 const DEFAULT_LANGUAGES: &str = "eng";
-const DEFAULT_ENGINE: &str = "tesseract";
+
+/// For `ocrmypdf --ocr-engine`. Always passed: with `auto`, `ocrmypdf`
+/// picks among the engines installed, and the record could not say which
+/// one it was.
+#[cfg(target_os = "macos")]
+const ENGINE: &str = "appleocr";
+#[cfg(not(target_os = "macos"))]
+const ENGINE: &str = "tesseract";
 
 /// A recognized page is kept when it has at least this many words of three
 /// or more letters. OCR of a photo or of an empty page gives scattered
@@ -90,14 +96,9 @@ enum Contract {
 
 /// The settings from the environment.
 struct Settings {
-    /// For `ocrmypdf --language`, such as `deu+eng`.
+    /// Language codes joined by `+`, such as `deu+eng`. Always passed, so
+    /// the recorded value is the one used, whatever default `ocrmypdf` has.
     languages: String,
-    /// For `ocrmypdf --ocr-engine`.
-    ///
-    /// Both are always passed, so the recorded values are the ones used.
-    /// With `--ocr-engine auto`, `ocrmypdf` picks among the engines
-    /// installed, and the record could not say which one it was.
-    engine: String,
 }
 
 impl Settings {
@@ -105,19 +106,10 @@ impl Settings {
         let languages = setting(LANGUAGES)?.unwrap_or_else(|| DEFAULT_LANGUAGES.to_string());
         if !language_codes(&languages) {
             return Err(format!(
-                "{LANGUAGES} is `{languages}`; set it to tesseract language codes joined by `+`, such as `deu+eng`"
+                "{LANGUAGES} is `{languages}`; set it to language codes joined by `+`, such as `deu+eng`"
             ));
         }
-        let engine = setting(ENGINE)?.unwrap_or_else(|| DEFAULT_ENGINE.to_string());
-        if !engine
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-        {
-            return Err(format!(
-                "{ENGINE} is `{engine}`; set it to an engine that `ocrmypdf --ocr-engine` accepts, such as `tesseract`"
-            ));
-        }
-        Ok(Self { languages, engine })
+        Ok(Self { languages })
     }
 }
 
@@ -131,8 +123,8 @@ fn setting(name: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// Whether `value` has the form of `tesseract -l`: codes such as `deu` or
-/// `chi_sim`, joined by `+`.
+/// Whether `value` is language codes such as `deu` or `chi_sim`, joined
+/// by `+`.
 fn language_codes(value: &str) -> bool {
     value
         .split('+')
@@ -372,8 +364,8 @@ fn ocrmypdf(
         // the option ocrmypdf refuses signed documents.
         .arg("--invalidate-digital-signatures")
         .args(["--image-dpi", IMAGE_DPI])
-        .args(["--ocr-engine", &settings.engine])
-        .args(["--language", &settings.languages])
+        .args(["--ocr-engine", ENGINE])
+        .args(language_options(&settings.languages))
         .arg("--sidecar")
         .arg(&sidecar);
     if let Some(pages) = pages {
@@ -403,6 +395,15 @@ fn ocrmypdf(
             String::from_utf8_lossy(&output.stderr).trim()
         ))),
     }
+}
+
+/// One `--language` per code. The plugin `ocrmypdf-appleocr` rejects codes
+/// joined by `+`; with tesseract, `ocrmypdf` takes the repeated form as well.
+fn language_options(languages: &str) -> Vec<&str> {
+    languages
+        .split('+')
+        .flat_map(|code| ["--language", code])
+        .collect()
 }
 
 fn page_list(pages: &[usize]) -> String {
@@ -451,7 +452,7 @@ fn write_text(directory: &Path, pages: &[String], settings: &Settings) -> io::Re
     println!("{}", json!({ "file": "text.txt", "mime": "text/plain" }));
     println!(
         "{}",
-        json!({ "file": "text.txt", "attribute": "ocr:engine", "value": engine(settings) })
+        json!({ "file": "text.txt", "attribute": "ocr:engine", "value": engine() })
     );
     println!(
         "{}",
@@ -463,12 +464,12 @@ fn write_text(directory: &Path, pages: &[String], settings: &Settings) -> io::Re
 /// The program and the engine it was told to use, such as
 /// `ocrmypdf 17.14.2, tesseract`. The engine's own version is not known
 /// here: which program `ocrmypdf` runs for it is up to `ocrmypdf`.
-fn engine(settings: &Settings) -> String {
+fn engine() -> String {
     let ocrmypdf = first_line("ocrmypdf", "--version").map_or_else(
         || "ocrmypdf".to_string(),
         |version| format!("ocrmypdf {version}"),
     );
-    format!("{ocrmypdf}, {}", settings.engine)
+    format!("{ocrmypdf}, {ENGINE}")
 }
 
 fn first_line(program: &str, argument: &str) -> Option<String> {
@@ -544,6 +545,15 @@ mod tests {
         assert!(!language_codes("de,en"));
         assert!(!language_codes("-l deu"));
         assert!(!language_codes("deu+"));
+    }
+
+    #[test]
+    fn each_language_is_an_option_of_its_own() {
+        assert_eq!(
+            language_options("deu+eng"),
+            ["--language", "deu", "--language", "eng"]
+        );
+        assert_eq!(language_options("eng"), ["--language", "eng"]);
     }
 
     #[test]
