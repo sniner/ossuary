@@ -1,0 +1,20 @@
+[package]
+name = "ossuary-extract-ocr"
+description = "OCR extractor for ossuary archives: the text of scanned PDF pages and images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "ossuary-extract-ocr"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1.0.151"
+
+[lints]
+workspace = true

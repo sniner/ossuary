@@ -5,6 +5,7 @@ members = [
     "ossuary-core",
     "ossuary-extract-image",
     "ossuary-extract-mail",
+    "ossuary-extract-ocr",
     "ossuary-extract-packed",
     "ossuary-extract-pdf",
     "ossuary-fix",

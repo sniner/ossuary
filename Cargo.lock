@@ -1878,6 +1878,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ossuary-extract-ocr"
+version = "0.28.1"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ossuary-extract-packed"
 version = "0.28.1"
 dependencies = [
