@@ -19,6 +19,26 @@ values it may have, and none needs to: `user:tag` has several values
 because several were asserted, and `file:size` has one because the
 bytes have one size and every correct writer records the same value.
 
+**A value records what must not be mixed up.** The set holds subject,
+attribute and value, and not which claim a value came from. Two facts
+that belong together are therefore one value: account and folder in
+`mailbox:place`, latitude and longitude in `geo:position`. Recorded as
+two attributes, two places would give two values each, and the set
+would not show which belonged to which. The exception is a fact that is
+the same for a whole run, such as the machine an ingest ran on. It is
+recorded as a claim of its own in the same run, and a reader that needs
+it reads the claims of that run: the machine of a `file:path` claim is
+the `prov:host` claim on the same file in the same run.
+
+**A writer that records observations retracts only its own.** The user
+retracts a value, and with it every standing assertion of that value.
+Ingest records what one machine has at its paths. When a file is no
+longer there, it retracts the `file:path` claims that runs on this
+machine wrote, and a path that another machine recorded as well stays
+in the set. `mailbox:tag` is different: a message has one set of tags,
+and a fetch retracts a tag it no longer sees, whichever account
+recorded it.
+
 **Narrowing is up to the reader.** A view that needs a single MIME type
 for a file picks one, for example the newest or the one from the most
 trusted source. That choice is the view's own policy, applied at query
@@ -116,7 +136,9 @@ added when it is first needed.
 ### prov:host
 
 - meaning: the name the ingesting machine reports for itself; an FQDN
-  where there is one
+  where there is one. Written for every file a run reads, also when the
+  value is already in the set: the claim in the same run is what says
+  on which machine a `file:path` was seen
 - value: string
 - written by: ingest
 
@@ -158,7 +180,8 @@ added when it is first needed.
   container writes paths, with the container recorded alongside. On a
   filesystem: the real path of the file when it was ingested, absolute,
   with symlinks and `..` resolved, and including the file name. Each
-  sighting is one value; the machine is recorded as `prov:host`. Inside
+  sighting is one value; the machine is recorded as `prov:host` in the
+  same run. Inside
   other content: the path an entry had in its archive, or the name an
   attachment had in its document, written as a leading `@` followed by
   the entry's path verbatim (`@invoices/2026-03.pdf`, `@factur-x.xml`;
@@ -180,7 +203,11 @@ added when it is first needed.
   ossuary-extract-pdf and ossuary-extract-mail, on an attachment
 - retracted by: ingest, when a later run over the same directory on the
   same host finds no file at that path, because the file is no longer
-  there. The run retracts nothing in what it did not cover: a directory
+  there. The run retracts the claims that runs on this host wrote: a
+  path that another host recorded as well stays in the set until that
+  host no longer finds the file either, and a path that only another
+  host recorded is not retracted. The run retracts nothing in what it
+  did not cover: a directory
   that could not be opened, an excluded path, a root given as a single
   file, and a directory in which the run finds no file at all or which
   no longer exists, unless the run is told with `--emptied` that it was

@@ -26,8 +26,9 @@
 //! that is a single file, a root the walk met not one file under while
 //! the record stands by places there (what a mount point looks like
 //! with nothing mounted, unless the caller says the directory was
-//! emptied), and a place only another host ever saw the file at — not
-//! seen is not gone.
+//! emptied), and a place another host saw the file at. A run retracts
+//! only the `file:path` claims that runs on its own host wrote; the host
+//! of a claim is the `prov:host` written in the same run.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ use serde_json::json;
 
 use crate::accession::{Sighting, admit, sighting_claims};
 use crate::archive::{Archive, is_archive};
-use crate::claim::{Claim, ClaimId, Run, Source, Subject, Timestamp, Value};
+use crate::claim::{Claim, ClaimId, Run, Source, Subject, Timestamp};
 use crate::config::Excludes;
 use crate::error::{Error, Result};
 use crate::index::Index;
@@ -253,28 +254,28 @@ struct Judged {
 /// Every place the record stands by under a walked root where the walk
 /// met no file: what a run takes back. A place is left alone — not
 /// seen is not gone — when it lies under anything the walk could not
-/// read, under a path the excludes leave out, or when the record never
-/// saw the file on this host at all. And a root the walk met not one
-/// file under, while the record stands by places there, is not judged
-/// at all: that is what a mount point looks like with nothing mounted,
+/// read, under a path the excludes leave out, or when no run on this
+/// host recorded the file there. A path that another host recorded as
+/// well keeps that host's claims: only the claims of this host's runs
+/// are named. And a root the walk met not one file under, while this
+/// host has places on record there, is not judged at all: that is what a mount point looks like with nothing mounted,
 /// and a directory truly emptied is told apart from it by the next run
 /// that meets a file, or by the caller's word ([`Sweep::emptied`]).
 fn judge(record: &Index, gathered: &Gathered, sweep: &Sweep<'_>) -> Result<Judged> {
     let met: std::collections::BTreeSet<&Path> =
         gathered.files.iter().map(PathBuf::as_path).collect();
-    let host = Value::String(sweep.host.to_string());
     let mut judged = Judged::default();
     for root in &gathered.walked {
         let Some(place) = root.to_str() else {
             continue;
         };
-        let standing = record.under(place)?;
+        let standing = record.seen_under(place, sweep.host)?;
         if !sweep.emptied && !standing.is_empty() && !met.iter().any(|path| path.starts_with(root))
         {
             judged.empty.push(root.clone());
             continue;
         }
-        for (path, subject) in standing {
+        for (path, subject, ids) in standing {
             let path = PathBuf::from(path);
             if met.contains(path.as_path()) {
                 continue;
@@ -292,23 +293,6 @@ fn judge(record: &Index, gathered: &Gathered, sweep: &Sweep<'_>) -> Result<Judge
             }) {
                 continue;
             }
-            // The same absolute path on another machine is another place;
-            // only a file this host ever saw can be gone from here.
-            if !record
-                .values(
-                    &subject,
-                    &known_attribute(PROV_HOST),
-                    crate::index::Scope::Held,
-                )?
-                .contains(&host)
-            {
-                continue;
-            }
-            let ids = record.standing_ids(
-                &subject,
-                &known_attribute(FILE_PATH),
-                Some(&Value::String(path.to_string_lossy().into_owned())),
-            )?;
             judged.gone.push((path, subject, ids));
         }
     }
@@ -564,6 +548,9 @@ fn take(
     if let Some(name) = path.file_name() {
         facts.push((known_attribute(FILE_NAME), json!(name.to_string_lossy())));
     }
+    // Written with every path, also when the value is already recorded
+    // for this file: the run is what ties a path to its host, and
+    // `Index::seen_under` reads it from there.
     facts.push((known_attribute(PROV_HOST), json!(host)));
     if let Some(modified) = modified {
         facts.push((known_attribute(FILE_MODIFIED), json!(modified)));
@@ -2023,6 +2010,158 @@ mod tests {
             "the same path on another machine is another place"
         );
         assert_eq!(places_under(log, &tree).len(), 1);
+    }
+
+    /// The ids of the standing `file:path` claims of `path`, whichever
+    /// host wrote them.
+    fn path_claims(log: &Log, path: &Path) -> Vec<ClaimId> {
+        let record = record_of(log);
+        let place = path.to_str().unwrap();
+        let (_, subject) = record.under(place).unwrap().pop().unwrap();
+        record
+            .standing_ids(&subject, &known_attribute(FILE_PATH), Some(&json!(place)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_path_two_hosts_recorded_stays_when_one_of_them_loses_the_file() {
+        let dir = TempDir::new().unwrap();
+        let archive = archive(&dir);
+        let log = archive.log();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let tree = tree.canonicalize().unwrap();
+        let a = tree.join("a.txt");
+        fs::write(&a, b"hello world").unwrap();
+        fs::write(tree.join("b.txt"), b"more content").unwrap();
+        let excludes = none();
+        ingest(
+            &archive,
+            [&tree],
+            &sweep("atlas.example.net", &excludes, None, None),
+        )
+        .unwrap();
+        let atlas = path_claims(log, &a);
+        assert_eq!(atlas.len(), 1);
+        ingest(
+            &archive,
+            [&tree],
+            &sweep("borea.example.net", &excludes, None, None),
+        )
+        .unwrap();
+        assert_eq!(path_claims(log, &a).len(), 2);
+
+        fs::remove_file(&a).unwrap();
+        let record = record_of(log);
+        let lost = ingest(
+            &archive,
+            [&tree],
+            &sweep("borea.example.net", &excludes, None, Some(&record)),
+        )
+        .unwrap();
+
+        assert_eq!(lost.gone, 1);
+        assert_eq!(
+            path_claims(log, &a),
+            atlas,
+            "the claim of the other host is not retracted"
+        );
+        assert_eq!(places_under(log, &tree).len(), 2);
+
+        let record = record_of(log);
+        let again = ingest(
+            &archive,
+            [&tree],
+            &sweep("borea.example.net", &excludes, None, Some(&record)),
+        )
+        .unwrap();
+        assert_eq!(again.gone, 0, "nothing of this host is left to retract");
+        assert_eq!(path_claims(log, &a), atlas);
+    }
+
+    #[test]
+    fn a_host_that_saw_the_file_elsewhere_does_not_retract_another_hosts_path() {
+        let dir = TempDir::new().unwrap();
+        let archive = archive(&dir);
+        let log = archive.log();
+        let tree = dir.path().join("tree");
+        let home = dir.path().join("home");
+        fs::create_dir_all(&tree).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let tree = tree.canonicalize().unwrap();
+        let home = home.canonicalize().unwrap();
+        fs::write(tree.join("a.txt"), b"hello world").unwrap();
+        fs::write(tree.join("b.txt"), b"more content").unwrap();
+        fs::write(home.join("copy.txt"), b"hello world").unwrap();
+        let excludes = none();
+        ingest(
+            &archive,
+            [&tree],
+            &sweep("atlas.example.net", &excludes, None, None),
+        )
+        .unwrap();
+        ingest(
+            &archive,
+            [&home],
+            &sweep("borea.example.net", &excludes, None, None),
+        )
+        .unwrap();
+
+        // The tree as the second host has it: other files, not this one.
+        fs::remove_file(tree.join("a.txt")).unwrap();
+        let record = record_of(log);
+        let elsewhere = ingest(
+            &archive,
+            [&tree],
+            &sweep("borea.example.net", &excludes, None, Some(&record)),
+        )
+        .unwrap();
+
+        assert_eq!(elsewhere.gone, 0);
+        assert_eq!(places_under(log, &tree).len(), 2);
+    }
+
+    #[test]
+    fn a_file_that_returns_at_another_path_belongs_to_the_host_there_too() {
+        let dir = TempDir::new().unwrap();
+        let archive = archive(&dir);
+        let log = archive.log();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("sub")).unwrap();
+        let tree = tree.canonicalize().unwrap();
+        fs::write(tree.join("sub/a.txt"), b"hello world").unwrap();
+        fs::write(tree.join("b.txt"), b"more content").unwrap();
+        let host = "atlas.example.net";
+        let excludes = none();
+        ingest(&archive, [&tree], &sweep(host, &excludes, None, None)).unwrap();
+
+        // Moved: the second run retracts the old path and records the
+        // new one, with the host, in its own run.
+        fs::create_dir_all(tree.join("sub2")).unwrap();
+        fs::rename(tree.join("sub/a.txt"), tree.join("sub2/z.txt")).unwrap();
+        let record = record_of(log);
+        let moved = ingest(
+            &archive,
+            [&tree],
+            &sweep(host, &excludes, None, Some(&record)),
+        )
+        .unwrap();
+        assert_eq!(moved.gone, 1);
+
+        fs::remove_file(tree.join("sub2/z.txt")).unwrap();
+        let record = record_of(log);
+        let removed = ingest(
+            &archive,
+            [&tree],
+            &sweep(host, &excludes, None, Some(&record)),
+        )
+        .unwrap();
+
+        assert_eq!(removed.gone, 1, "the new path was this host's as well");
+        assert_eq!(
+            places_under(log, &tree),
+            vec![tree.join("b.txt").to_string_lossy().into_owned()]
+        );
     }
 
     #[test]

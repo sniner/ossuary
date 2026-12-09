@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file. The format
 is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`ossuary ingest` no longer retracts a path that another machine recorded.** With one archive
+  used from several machines, a run that did not find a file retracted its `file:path` also when
+  another machine still had the file at the same path, or when only another machine had ever seen
+  it there. The other machine did not record the path again while the file was unchanged, and a
+  file with no other path was no longer found by `find`. A run now retracts only what runs on its
+  own machine recorded. If paths are missing in an archive for this reason, `ossuary ingest --full`
+  on the machine that has the files records them again
+
 ## [0.28.1] - 2026-12-07
 
 ### Changed

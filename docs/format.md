@@ -202,7 +202,9 @@ retraction in the log names it, wherever the two stand in the log: a
 retraction that comes first in the record, from a writer on another
 machine, say, retracts the same. A writer that retracts a value names
 every standing assertion of that value it knows of; one it did not see
-stands on. A retraction is a claim like any other, with its own time and
+stands on. A writer that retracts only what it recorded itself, as
+ingest does with the paths of one machine, names its own assertions,
+and the value stands while an assertion of another writer does. A retraction is a claim like any other, with its own time and
 source, and it never removes the retracted claim from the log.
 
 ## Attributes

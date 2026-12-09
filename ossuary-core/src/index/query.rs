@@ -10,7 +10,8 @@ use super::{Episode, Index, PLACES, Placement, Scope, Standing};
 use crate::claim::{Attribute, Claim, ClaimId, Run, Source, Subject, Timestamp, Value};
 use crate::error::{Error, Result};
 use crate::vocabulary::{
-    FILE_MIME, FILE_NAME, FILE_PATH, MAILBOX_PLACE, PROV_EXAMINED, PROV_ORIGIN, known_attribute,
+    FILE_MIME, FILE_NAME, FILE_PATH, MAILBOX_PLACE, PROV_EXAMINED, PROV_HOST, PROV_ORIGIN,
+    known_attribute,
 };
 
 /// The columns a claim is read back from, spoken of `c` the claim, `su`,
@@ -49,6 +50,21 @@ pub(super) fn claim_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClaimRow> {
         row.get(6)?,
         row.get(7)?,
     ))
+}
+
+/// Whether `path` is `place` or lies below it, compared by component:
+/// `/a/b` lies under `/a`, `/a/bc` does not. `place` has no trailing
+/// slash, the root is `/`.
+fn below(path: &str, place: &str) -> bool {
+    match place {
+        "/" => path.starts_with('/'),
+        _ => {
+            path == place
+                || path
+                    .strip_prefix(place)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        }
+    }
 }
 
 /// The condition that the claim `alias` is standing: an assertion that
@@ -513,21 +529,76 @@ impl Index {
             let Value::String(path) = serde_json::from_str(&value)? else {
                 continue;
             };
-            let below = match place {
-                "/" => path.starts_with('/'),
-                _ => {
-                    path == place
-                        || path
-                            .strip_prefix(place)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                }
-            };
-            if below {
+            if below(&path, place) {
                 pairs.push((path, Subject::parse(&subject)?));
             }
         }
         pairs.sort();
         Ok(pairs)
+    }
+
+    /// The standing `file:path` claims under `place` that `host` wrote:
+    /// each path with its subject and the ids of those claims, sorted by
+    /// path then subject. `place` is compared as in
+    /// [`under`](Index::under).
+    ///
+    /// The host of a `file:path` claim is the value of the `prov:host`
+    /// claim on the same subject in the same run; ingest writes both for
+    /// every file it reads. The `prov:host` claim counts whether or not
+    /// it was retracted since: a retraction is about the value and does
+    /// not change which host the run was on. A `file:path` claim without
+    /// a run, or without a `prov:host` claim in its run, belongs to no
+    /// host and is left out.
+    ///
+    /// A path that another host also recorded is returned with the ids
+    /// of this host's claims only.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Index`] from `SQLite`, and the errors of parsing a row,
+    /// which a row written by a fold does not cause.
+    pub fn seen_under(
+        &self,
+        place: &str,
+        host: &str,
+    ) -> Result<Vec<(String, Subject, Vec<ClaimId>)>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT c.value, su.digest, c.cid
+             FROM claims c JOIN subjects su ON su.id = c.subject
+             WHERE c.attribute = (SELECT id FROM attributes WHERE name = '{FILE_PATH}')
+               AND {}
+               AND EXISTS (
+                   SELECT 1 FROM claims h INDEXED BY claims_subject
+                   WHERE h.subject = c.subject
+                     AND h.attribute = (SELECT id FROM attributes WHERE name = '{PROV_HOST}')
+                     AND h.run = c.run AND h.retract = 0 AND h.value = ?1)
+             ORDER BY c.id",
+            standing("c")
+        ))?;
+        let host = Value::String(host.to_string()).to_string();
+        let rows = statement.query_map(params![host], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut seen: std::collections::BTreeMap<(String, String), Vec<ClaimId>> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let (value, subject, id) = row?;
+            let Value::String(path) = serde_json::from_str(&value)? else {
+                continue;
+            };
+            if below(&path, place) {
+                seen.entry((path, subject))
+                    .or_default()
+                    .push(ClaimId::parse(&id)?);
+            }
+        }
+        seen.into_iter()
+            .map(|((path, subject), ids)| Ok((path, Subject::parse(&subject)?, ids)))
+            .collect()
     }
 
     /// The standing claims of one attribute across the whole record as

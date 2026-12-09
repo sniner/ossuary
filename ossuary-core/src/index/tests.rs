@@ -2460,6 +2460,53 @@ fn under_answers_component_wise() {
 }
 
 #[test]
+fn seen_under_gives_a_host_the_path_claims_of_its_own_runs() {
+    let dir = TempDir::new().unwrap();
+    let log = log_in(&dir);
+    let mut index = index_in(&dir);
+    let when = "2026-09-01T21:14:03Z";
+    let path = json!("/home/john/a.txt");
+    for (run, host) in [(run_x('a'), "atlas"), (run_x('b'), "borea")] {
+        log.append(&said_in(&subject(), "file:path", path.clone(), when, &run))
+            .unwrap();
+        log.append(&said_in(&subject(), "prov:host", json!(host), when, &run))
+            .unwrap();
+    }
+    index.fold(&log).unwrap();
+
+    let attribute = Attribute::parse("file:path").unwrap();
+    let both = index
+        .standing_ids(&subject(), &attribute, Some(&path))
+        .unwrap();
+    assert_eq!(both.len(), 2);
+    let atlas = index.seen_under("/home/john", "atlas").unwrap();
+    let borea = index.seen_under("/home/john", "borea").unwrap();
+    let [(place, about, of_atlas)] = atlas.as_slice() else {
+        panic!("one path for atlas: {atlas:?}");
+    };
+    assert_eq!((place.as_str(), about), ("/home/john/a.txt", &subject()));
+    assert_eq!(of_atlas.len(), 1);
+    assert_eq!(borea[0].2.len(), 1);
+    assert_ne!(of_atlas, &borea[0].2, "each host gets its own claim");
+    assert_eq!(index.seen_under("/home/john", "ceres").unwrap(), []);
+    assert_eq!(index.seen_under("/mnt", "atlas").unwrap(), []);
+
+    // A retracted prov:host still says which host the run was on.
+    log.append(&unsay(
+        &log,
+        &subject(),
+        "prov:host",
+        Some(&json!("atlas")),
+        "2026-09-02T00:00:00Z",
+        "user",
+        run_x('c'),
+    ))
+    .unwrap();
+    index.fold(&log).unwrap();
+    assert_eq!(index.seen_under("/home/john", "atlas").unwrap(), atlas);
+}
+
+#[test]
 fn under_reads_standing_string_places_only() {
     let dir = TempDir::new().unwrap();
     let log = log_in(&dir);
